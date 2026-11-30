@@ -1,21 +1,24 @@
 # Current handoff
 
-Current phase: **P0a — repository and runner bootstrap**.
+Current phase: **P0b/P0c - public API and native primitive compatibility probes**.
 
-- [x] Independent audit PASS; freeze approved v0.5 as SPEC.md.
-- [x] Add and verify repo guidance and capability-probe workflow.
-- [ ] Inspect actual P0 Actions run; record result and any failure.
-- [ ] P0b: capture public Mullvad payload fixtures (no account credentials).
-- [ ] P0c: synthetic keyring/PTY compatibility; provide native owner login probe.
-- [ ] P0d: resolve G1 before P1.
+- [x] Independent audit PASS; approved v0.5 remains unchanged in SPEC.md.
+- [x] P0a: inspected successful run 46524824598, source `9267170a06a4cfe9c2f90ea62434bb2cc18702d1`, including logs.
+- [x] Fixed misleading ERR-trap messages during already-removed-resource cleanup; restricted runner probe to disposable CI.
+- [ ] P0b: execute public capture, inspect actual schema, freeze sanitized fixtures and document port evidence.
+- [ ] P0c: execute synthetic keyring/default collection, restart, rejected unlock and real sudo/Docker/tmux PTY probes.
+- [ ] P0c: commit runnable owner native-login instructions; actual account login explicitly deferred.
+- [ ] P0d: obtain owner host evidence and resolve G1 before P1.
 
-## Blockers / live evidence
+## Verification
 
-G1: owner host OS, architecture, MAC and storage filesystem not yet provided. Generic P0 work can proceed. Do not start P1 or assume Fedora.
-G2/G4: owner has observed shared-key distinct relays and native two-path conversation transfer; agy-box implementation is not tested.
-G5: native login in the isolated container requires local live verification. No live credentials in hosted CI.
-G8: upstream public relay/connection-check payloads not yet captured; no guessed fixture.
+Original P0a: https://github.com/Neb963/agy-box/actions/runs/46524824598 (success).
+New public/keyring/PTY probes are not yet CI-verified. Local Python compilation, five public-capture unit tests, hosted-only refusal, and PTY-driver I/O/resize/Ctrl-C/exit checks passed. The local PTY check does not exercise sudo, Docker or tmux.
 
-P0a CI evidence: [run 46524824598](https://github.com/Neb963/agy-box/actions/runs/46524824598), source commit `9267170a06a4cfe9c2f90ea62434bb2cc18702d1`. Observed job status: in_progress; checkout and shell syntax passed, full runner verification not yet established.
+## Blockers and boundaries
 
-Next action: inspect this exact Actions run and its logs. Fix any reproducible probe failures and rerun before marking P0a complete. Then proceed to P0b. Do not treat a running job as a pass.
+G1 remains unresolved: actual owner OS, architecture, MAC mode and planned storage filesystem are missing. No active PR or issue supplied that evidence. No Project file search result supplied it. Do not start P1 or infer Fedora from audits or Ubuntu from hosted CI.
+G2/G4/G5: live shared-key tunnels, native AGY login/persistence, actual Markdown layout and native resume remain owner-local release gates. No live credentials or mutations authorized by these CI probes.
+G8: do not build a production catalog parser from guessed schema. Inspect actual capture or record the upstream blocker. An off-VPN connection response is not positive relay verification.
+
+Next action: inspect the Actions run for this probe commit, repair reproducible failures, capture real fixtures, then finish P0 owner instructions and host-report tooling. Continue independent P0 work while G1 remains blocked. All product implementation phases P1-P11 remain pending.
