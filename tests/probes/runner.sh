@@ -2,6 +2,10 @@
 # Hosted CI only. Creates test-owned resources, never uses owner credentials.
 set -Eeuo pipefail
 umask 077
+if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_OS:-} != Linux ]]; then
+  echo 'P0 runner probe is restricted to disposable Linux GitHub Actions runners.' >&2
+  exit 2
+fi
 suffix="$(printf '%x' "$$")"
 ns="agy-p0-$suffix"
 wg="ap0-$suffix"
@@ -12,7 +16,8 @@ ok="agy-box-p0-$suffix-ok.service"
 tmp="$(mktemp -d)"
 cleanup() {
   rc=$?
-  trap - EXIT
+  # Already-removed resources are expected; do not report their absence as a probe failure.
+  trap - EXIT ERR
   set +e
   sudo systemctl stop "$live" "$bad" "$ok" >/dev/null 2>&1
   sudo systemctl reset-failed "$live" "$bad" "$ok" >/dev/null 2>&1
@@ -28,6 +33,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 echo "P0 environment"
+printf 'Source commit: %s\n' "${GITHUB_SHA:-unknown}"
 uname -srmo
 cat /etc/os-release
 sudo docker version
