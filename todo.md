@@ -3,7 +3,7 @@
 Current phase: **P0a — repository and runner bootstrap**.
 
 - [x] Independent audit PASS; freeze approved v0.5 as SPEC.md.
-- [ ] Add and verify repo guidance and capability-probe workflow.
+- [x] Add and verify repo guidance and capability-probe workflow.
 - [ ] Inspect actual P0 Actions run; record result and any failure.
 - [ ] P0b: capture public Mullvad payload fixtures (no account credentials).
 - [ ] P0c: synthetic keyring/PTY compatibility; provide native owner login probe.
@@ -16,4 +16,6 @@ G2/G4: owner has observed shared-key distinct relays and native two-path convers
 G5: native login in the isolated container requires local live verification. No live credentials in hosted CI.
 G8: upstream public relay/connection-check payloads not yet captured; no guessed fixture.
 
-Next action: verify P0 workflow exists and inspect its run. If workflow write access is unavailable, record that blocker and provide the exact workflow file for owner installation.
+P0a CI evidence: [run 46524824598](https://github.com/Neb963/agy-box/actions/runs/46524824598), source commit `9267170a06a4cfe9c2f90ea62434bb2cc18702d1`. Observed job status: in_progress; checkout and shell syntax passed, full runner verification not yet established.
+
+Next action: inspect this exact Actions run and its logs. Fix any reproducible probe failures and rerun before marking P0a complete. Then proceed to P0b. Do not treat a running job as a pass.
