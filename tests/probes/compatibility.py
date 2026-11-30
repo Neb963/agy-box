@@ -178,7 +178,16 @@ class Terminal:
                 assert os.waitstatus_to_exitcode(status) == 0, "PTY chain exited unsuccessfully"
                 break
             assert time.monotonic() < deadline, "PTY chain did not exit"
-            time.sleep(0.05)
+            # sudo's PTY relay must drain its output before it can reap/exit.
+            # Waiting without reading can deadlock even after tmux detaches.
+            if select.select([self.fd], [], [], 0.05)[0]:
+                try:
+                    chunk = os.read(self.fd, 8192)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    chunk = b""
+                self.buffer = (self.buffer + chunk)[-65536:]
 
     def close(self):
         if self.pid is not None:
@@ -207,6 +216,7 @@ def terminal_probe(box):
         terminal.send(b"ping\n")
         terminal.expect(b"[pong:1]")
         terminal.send(b"\x02d")
+        print("PTY detach requested", flush=True)
         terminal.finish()
     finally:
         terminal.close()
@@ -217,6 +227,7 @@ def terminal_probe(box):
         terminal.send(b"ping\n")
         terminal.expect(b"[pong:2]")
         terminal.send(b"exit\n")
+        print("PTY reattached process exit requested", flush=True)
         terminal.finish()
     finally:
         terminal.close()
