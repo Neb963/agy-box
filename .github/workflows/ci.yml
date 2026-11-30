@@ -1,0 +1,30 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci.yml'
+      - 'tests/probes/**'
+  pull_request:
+    paths:
+      - '.github/workflows/ci.yml'
+      - 'tests/probes/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  p0-runner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check shell syntax
+        run: bash -n tests/probes/runner.sh
+      - name: Install runner probe dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iproute2 wireguard-tools nftables python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 xvfb xauth
+      - name: Probe actual Linux primitives
+        run: bash tests/probes/runner.sh
