@@ -218,6 +218,16 @@ def terminal_probe(box):
         terminal.send(b"\x02d")
         print("PTY detach requested", flush=True)
         terminal.finish()
+    except Exception:
+        # This PTY runs only the fixed synthetic peer, never a provider login.
+        print("Synthetic PTY tail: " + repr(terminal.buffer[-1024:]), flush=True)
+        for command in (["list-clients", "-F", "#{client_pid}:#{client_key_table}:#{client_flags}"],
+                        ["display-message", "-p", "-t", "p0", "attached=#{session_attached}"],
+                        ["show-options", "-g", "prefix"]):
+            result = subprocess.run(DOCKER + ["exec", box, "tmux", "-L", "agy-p0"] + command,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+            print("Synthetic tmux " + command[0] + ": " + repr(result.stdout[:512]), flush=True)
+        raise
     finally:
         terminal.close()
     run(DOCKER + ["exec", box, "tmux", "-L", "agy-p0", "has-session", "-t", "p0"])
@@ -239,7 +249,12 @@ def ci():
     tag = "agy-p0-" + uuid.uuid4().hex[:12]
     boxes = []
     try:
-        run(DOCKER + ["build", "--tag", tag, "tests/probes"], timeout=300, capture=False)
+        # Keep successful build chatter out of the compatibility evidence log.
+        try:
+            run(DOCKER + ["build", "--tag", tag, "tests/probes"], timeout=300)
+        except subprocess.CalledProcessError as exc:
+            print((exc.stdout + exc.stderr)[-32768:].decode(errors="replace"), file=sys.stderr)
+            raise
         print("Source commit: " + os.environ.get("GITHUB_SHA", "unknown"), flush=True)
         run(DOCKER + ["image", "inspect", tag, "--format", "{{.Id}}"], capture=False)
         keys, values = [secrets.token_hex(32) for _ in range(2)], [secrets.token_hex(32) for _ in range(2)]
