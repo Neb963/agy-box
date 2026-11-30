@@ -1,6 +1,6 @@
 # Confirm the intended host (G1)
 
-G1 is unresolved. Ubuntu 24.04 is provisional, not an approved owner baseline. Hosted CI results and output from an assistant sandbox cannot resolve this gate. P1 must not begin until the owner supplies actual host evidence and confirms the supported baseline.
+G1 is unresolved; the owner evidence request is tracked in [issue #1](https://github.com/Neb963/agy-box/issues/1). Ubuntu 24.04 is provisional, not an approved owner baseline. Hosted CI results and output from an assistant sandbox cannot resolve this gate. P1 must not begin until the owner supplies actual host evidence and confirms the supported baseline.
 
 From the repository checkout on the Linux machine that will run agy-box:
 

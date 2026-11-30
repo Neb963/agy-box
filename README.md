@@ -2,7 +2,7 @@
 
 A personal Linux desktop manager for persistent isolated development boxes. Each box has a private filesystem, interactive terminal and explicit VPN relay; GitHub identity is provisioned once. Repository and selected conversation transfers are explicit, recoverable operations.
 
-**Status:** specification approved; implementation not yet released. See [SPEC.md](SPEC.md) for behavior, [PLAN.md](PLAN.md) for phases, and [todo.md](todo.md) for current progress.
+**Status:** specification approved; only P0 compatibility probes are implemented. Production phases P1-P11 are pending and no installer or release is available. See [SPEC.md](SPEC.md) for behavior, [PLAN.md](PLAN.md) for phases, and [todo.md](todo.md) for exact progress and CI evidence.
 
 The release will provide one installer command from a trusted versioned archive. Do not run unreviewed installation scripts or configure live credentials in GitHub Actions. No AGY account automation or usage monitoring is part of this project.
 
@@ -11,3 +11,15 @@ The release will provide one installer command from a trusted versioned archive.
 Use the private GitHub repository as the durable source of truth. Read [AGENTS.md](AGENTS.md) before editing; use [ci-guidelines.md](ci-guidelines.md) when changing CI. Live owner tests use local credentials only.
 
 The supported host platform is not finalized. Confirm G1 before runtime implementation. The Ubuntu box image does not dictate the host distribution.
+
+## P0 probes
+
+Run the deterministic fixture, host-report and PTY-driver checks on Linux:
+
+```sh
+python3 -m unittest discover -s tests/probes -p 'test_*.py' -v
+```
+
+The native Docker/keyring, sudo/Docker/tmux and runner-primitive probes run only on disposable GitHub Actions runners. See [compatibility evidence and its limits](docs/p0-compatibility.md).
+
+For the remaining host gate, follow [G1 evidence collection](docs/host-baseline.md). [Native AGY login acceptance](docs/native-login-probe.md) is a separate, explicitly deferred owner-local procedure; it is not exercised by CI.

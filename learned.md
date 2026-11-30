@@ -4,3 +4,6 @@ Record concrete mistakes, blockers and reproducible lessons here as they arise. 
 
 - SQLite committed WAL transactions may not exist in the main database. A writable scratch copy with recovery sidecars, SQLite backup and integrity validation avoids silent loss; test interrupted writes rather than assume a closed database.
 - A shared lifetime flock can be taken on a read-only descriptor; a root-only parent directory still prevents unprivileged access. Lock a stable inode before resolving installed code.
+- A PTY driver must keep draining output while waiting for child exit; otherwise relay output can fill the terminal buffer and prevent termination. Test with output larger than the kernel buffer, not only a short success line.
+- tmux's `assume-paste-time` can treat a synthetic Ctrl-B+d byte string as pasted literal text, bypassing bindings. Model distinct keyboard events and observe the prefix key table before sending d; do not disable production key behavior merely to make the test green.
+- In Bash cleanup traps, `set +e` alone does not suppress an inherited ERR trap. Save the original status and disable EXIT/ERR traps before expected idempotent teardown failures, then return the original status.

@@ -2,6 +2,12 @@
 
 These probes establish primitive compatibility only. They do not implement agy-box, prove production isolation, or satisfy owner-local release acceptance. SPEC.md remains authoritative. Exact current CI state is tracked in `todo.md`.
 
+## Verified checkpoint
+
+All four jobs passed in [run 46539891366](https://github.com/Neb963/agy-box/actions/runs/46539891366), source `81c6d8a9e6f6c5a3576dcb2e1753644c6f184544`: static (15 tests plus syntax/compilation), runner primitives, public capture, and native keyring/PTY compatibility. The static and compatibility logs were inspected. Compatibility job `142275601242` confirms prefix recognition, detach, reattachment to the same peer, and clean final exit. Its built fixture image ID is `sha256:944556872f29afcb53a1c9adb0b8fc85fb7b10923fa7e6e49134d2cf232746fd`.
+
+Independent P0a-P0c work is complete. P0d remains blocked on [owner host confirmation, G1](https://github.com/Neb963/agy-box/issues/1); all production phases remain pending. Native account login, positive live relay identity and other release gates are not covered by this checkpoint.
+
 ## Hosted runner primitives
 
 The original P0a run [46524824598](https://github.com/Neb963/agy-box/actions/runs/46524824598) passed. The cleanup correction also passed [46537346227](https://github.com/Neb963/agy-box/actions/runs/46537346227), source `9c1c99e30968db754d56cc9f54fbcf820edd1a47`.
@@ -40,6 +46,6 @@ This is not proof of an AGY login, OAuth refresh, production entrypoint, contain
 
 `compatibility.py` uses a real host PTY and the actual `sudo -> docker exec -it -> tmux -> synthetic peer` chain. It checks Unicode I/O, resize propagation, Ctrl-C, detach, reattach to the same process, and final exit. Local driver regressions also check output draining and unsuccessful exits. Local tests do not substitute for the complete chain.
 
-Runs 46538093525 and 46538634850 reached the detach request after I/O, resize and Ctrl-C passed, but the PTY chain did not exit. Keeping the PTY drained while waiting fixed a real driver deadlock case but did not resolve this observed detach failure. Bounded diagnostics in `c05a23990ecd384e488a58f8f747d0d41abcc8b0` showed literal `^Bd` reaching the peer while tmux remained attached. This matches tmux's documented `assume-paste-time` behavior: rapid input bypasses key bindings. The corrected probe separates the keyboard prefix from `d` and observes the prefix key table before sending the second key, without changing tmux defaults. Verify the correction in CI before P0c is marked complete. See the [tmux manual](https://man.openbsd.org/OpenBSD-7.3/tmux.1#assume-paste-time).
+Runs 46538093525 and 46538634850 reached the detach request after I/O, resize and Ctrl-C passed, but the PTY chain did not exit. Keeping the PTY drained while waiting fixed a real driver deadlock case but did not resolve this observed detach failure. Bounded diagnostics in `c05a23990ecd384e488a58f8f747d0d41abcc8b0` showed literal `^Bd` reaching the peer while tmux remained attached. This matches tmux's documented `assume-paste-time` behavior: rapid input bypasses key bindings. The corrected probe separates the keyboard prefix from `d` and observes the prefix key table before sending the second key, without changing tmux defaults. Run 46539891366 verified this correction and the complete detach/reattach/exit path without changing tmux defaults. See the [tmux manual](https://man.openbsd.org/OpenBSD-7.3/tmux.1#assume-paste-time).
 
 Diagnostics in this probe are restricted to the fixed synthetic peer. Never reuse its terminal-tail logging for a provider-login session.
