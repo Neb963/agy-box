@@ -215,8 +215,21 @@ def terminal_probe(box):
         terminal.expect(b"[sigint]")
         terminal.send(b"ping\n")
         terminal.expect(b"[pong:1]")
-        terminal.send(b"\x02d")
-        print("PTY detach requested", flush=True)
+        # tmux's default assume-paste-time bypasses bindings for rapid input.
+        # Model two keystrokes, not a pasted Ctrl-B+d byte string. Observe the
+        # prefix key table before sending d; keep production-like tmux defaults.
+        time.sleep(0.05)
+        terminal.send(b"\x02")
+        for _ in range(50):
+            table = run(DOCKER + ["exec", box, "tmux", "-L", "agy-p0", "list-clients",
+                                 "-F", "#{client_key_table}"], timeout=5).stdout.strip()
+            if table == b"prefix":
+                break
+            time.sleep(0.02)
+        else:
+            raise AssertionError("tmux did not recognize the keyboard prefix")
+        terminal.send(b"d")
+        print("PTY prefix recognized; detach requested", flush=True)
         terminal.finish()
     except Exception:
         # This PTY runs only the fixed synthetic peer, never a provider login.

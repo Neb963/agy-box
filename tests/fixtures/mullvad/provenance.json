@@ -1,0 +1,26 @@
+{
+  "run": "https://github.com/Neb963/agy-box/actions/runs/46538093525",
+  "artifact_id": 15434512495,
+  "artifact_zip_sha256": "585e5c1fa4b6a1eaf9c90dbbd921b8a6bad2f566276c3c8355fbbd84cb554e2a",
+  "relays-v2.json": {
+    "url": "https://api.mullvad.net/public/relays/wireguard/v2/",
+    "utc": "2026-11-30T23:36:35.958251+00:00",
+    "commit": "c47d3df6eea6628fb75433685608cf545aef5340",
+    "status": "captured",
+    "raw_bytes": 157651,
+    "raw_sha256": "288699424712323f42a2501d8ee0f2615d39bbe1cbdcc4acf18032e0cb246db7",
+    "stored_sha256": "288699424712323f42a2501d8ee0f2615d39bbe1cbdcc4acf18032e0cb246db7",
+    "fixture_sha256": "597c998273c01591a48604483348e6e11bd96d8aa07edb9f440d1cc67afadf8d",
+    "transformation": "First two relay records and referenced locations retained unchanged; complete wireguard port_ranges and gateways retained; JSON reformatted. Full capture contained 559 relays."
+  },
+  "connection-off-vpn.json": {
+    "url": "https://am.i.mullvad.net/json",
+    "utc": "2026-11-30T23:36:37.014650+00:00",
+    "commit": "c47d3df6eea6628fb75433685608cf545aef5340",
+    "status": "captured",
+    "raw_bytes": 218,
+    "raw_sha256": "0d170e9a251ffdae68057b5187245a417032c14d6ec729bc8a59039265b2b979",
+    "redaction": "IP replaced by documentation address; other strings/numbers redacted except exit hostname; shape, nulls and booleans retained.",
+    "stored_sha256": "519c4e3fb3d8baf1e2cd84b4fb30d3857e43fdd5528efe5114af94e4542b8761"
+  }
+}
