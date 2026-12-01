@@ -43,6 +43,10 @@ def _run_copy(source: str, destination: str, cancel: Callable[[], bool] | None) 
             "--chmod=u-s,g-s,o-t", "--modify-window=-1", "--no-acls", "--no-xattrs",
             "--no-devices", "--no-specials", "--protect-args", "--info=progress2,name0",
             "--", source, destination]
+    _run_rsync(argv, cancel)
+
+
+def _run_rsync(argv: list[str], cancel: Callable[[], bool] | None) -> None:
     _cancelled(cancel)
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

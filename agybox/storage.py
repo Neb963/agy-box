@@ -345,8 +345,8 @@ def _validate_links(entries: dict[Parts, Entry]) -> None:
                 raise _reject(entry.path, "Symlink path traverses a non-directory")
 
 
-def scan_tree(root: Root, parts: Parts) -> Manifest:
-    """Quiescent scan with no-follow opens and an exact content/metadata digest."""
+def scan_entries(root: Root, parts: Parts) -> tuple[Entry, ...]:
+    """Confined, no-follow metadata/byte scan; no interpretation of symlinks."""
     check_parts(parts)
     entries = {}
     with root.parent(parts) as (parent, name):
@@ -367,8 +367,13 @@ def scan_tree(root: Root, parts: Parts) -> Manifest:
                 entries[path] = entry
                 if entry.identity.kind == "directory":
                     pending.append(path)
-    _validate_links(entries)
-    ordered = tuple(entries[path] for path in sorted(entries, key=lambda p: tuple(os.fsencode(c) for c in p)))
+    return tuple(entries[path] for path in sorted(entries, key=lambda p: tuple(os.fsencode(c) for c in p)))
+
+
+def scan_tree(root: Root, parts: Parts) -> Manifest:
+    """Transfer scan; additionally reject any link escaping the selection."""
+    ordered = scan_entries(root, parts)
+    _validate_links({entry.path: entry for entry in ordered})
     digest = hashlib.sha256()
     for entry in ordered:
         # Deliberately excludes inode, source UID/GID, ACLs, xattrs and stripped mode bits.

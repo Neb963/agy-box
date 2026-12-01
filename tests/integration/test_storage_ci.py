@@ -54,6 +54,48 @@ class StorageIntegration(unittest.TestCase):
             with self.assertRaises(ManagerError):
                 verify_stage(stage, ("copy",), expected.fingerprint)
 
+    def test_private_rebuild_clone_preserves_metadata_and_opaque_links(self):
+        from agybox.private_clone import clone_private, private_manifest
+        tree = self.source / "tree"
+        tree.mkdir(mode=0o700)
+        (tree / "private").write_bytes(b"synthetic private content")
+        os.chown(tree / "private", 1234, 1235)
+        (tree / "private").chmod(0o6750)
+        os.link(tree / "private", tree / "hardlink")
+        os.symlink("/usr/bin", tree / "absolute")
+        os.symlink("../not-selected", tree / "opaque-outside")
+        os.setxattr(tree / "private", "user.synthetic", b"preserve-private")
+        os.utime(tree / "private", ns=(1700000000123456789, 1700000000987654321))
+        with private_root(self.source) as source, private_root(self.stage) as stage:
+            with self.assertRaises(ManagerError):
+                scan_tree(source, ("tree",))
+            old = private_manifest(source, ("tree",))
+            new = clone_private(source, ("tree",), stage, ("replacement",))
+            self.assertEqual(old.fingerprint, new.fingerprint)
+            self.assertNotEqual(old.identity, new.identity)
+            dest = self.stage / "replacement"
+            self.assertEqual(os.readlink(dest / "absolute"), "/usr/bin")
+            self.assertEqual(os.readlink(dest / "opaque-outside"), "../not-selected")
+            self.assertEqual((dest / "private").stat().st_ino, (dest / "hardlink").stat().st_ino)
+            self.assertNotEqual((dest / "private").stat().st_ino, (tree / "private").stat().st_ino)
+            self.assertEqual((dest / "private").stat().st_uid, 1234)
+            self.assertEqual((dest / "private").stat().st_gid, 1235)
+            self.assertEqual((dest / "private").stat().st_mode & 0o7777, 0o6750)
+            self.assertEqual(os.getxattr(dest / "private", "user.synthetic"), b"preserve-private")
+            (dest / "private").write_bytes(b"changed replacement")
+            self.assertEqual((tree / "private").read_bytes(), b"synthetic private content")
+            self.assertNotEqual(private_manifest(stage, ("replacement",)).fingerprint, old.fingerprint)
+
+    def test_private_rebuild_clone_rejects_special_files(self):
+        from agybox.private_clone import clone_private
+        tree = self.source / "tree"
+        tree.mkdir()
+        os.mkfifo(tree / "fifo")
+        with private_root(self.source) as source, private_root(self.stage) as stage:
+            with self.assertRaises(ManagerError):
+                clone_private(source, ("tree",), stage, ("replacement",))
+        self.assertFalse((self.stage / "replacement").exists())
+
     def test_real_same_device_bind_mount_is_rejected(self):
         tree = self.source / "tree"
         tree.mkdir()
