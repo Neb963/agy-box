@@ -193,7 +193,7 @@ def private_root(path: Path) -> Iterator[Root]:
 
 
 @contextmanager
-def box_parent(data_root: Path, box: Box) -> Iterator[Root]:
+def box_parent(data_root: Path, box: Box, *, allow_missing_roots: bool = False) -> Iterator[Root]:
     """Root-owned registered box directory, not a box-writable mount."""
     with private_root(data_root) as base, base.directory(("boxes", box_id(box.id))) as fd:
         for parts in (("boxes",), ("boxes", box.id)):
@@ -204,10 +204,14 @@ def box_parent(data_root: Path, box: Box) -> Iterator[Root]:
                     raise ManagerError("UNSAFE_PATH", "Box data parent ownership or mode is invalid.")
         result = Root.opened(fd)
         for area in ("home", "workspace"):
-            with result.directory((area,)) as child:
-                info = os.fstat(child)
-                if info.st_uid != UID or info.st_gid != GID:
-                    raise ManagerError("UNSAFE_PATH", "Box mount root ownership is invalid.")
+            try:
+                with result.directory((area,)) as child:
+                    info = os.fstat(child)
+                    if info.st_uid != UID or info.st_gid != GID:
+                        raise ManagerError("UNSAFE_PATH", "Box mount root ownership is invalid.")
+            except FileNotFoundError:
+                if not allow_missing_roots:
+                    raise
         yield result
 
 
