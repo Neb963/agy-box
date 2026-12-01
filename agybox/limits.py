@@ -80,6 +80,10 @@ def configure(data, state, p, *, boundary=lambda _: None):
                                      (json.dumps({"limits": record}, separators=(",", ":")), operation))
 
     boundary("limits-prepared")
+    if state.parent_operation and cancelled(state, state.parent_operation):
+        with state.transaction():
+            transition(state, operation, "rolled_back")
+        raise ManagerError("CANCELLED", "Limit update cancelled before submission.")
     try:
         if old.container and (old.memory_mib, old.cpus) != (new.memory_mib, new.cpus):
             phase("submitted")

@@ -559,8 +559,16 @@ def install(entry):
         old = active_target("active")
         dest = releases / version
         if dest.exists() or dest.is_symlink():
-            validate_release(dest)
+            validate_release(dest, image=False)
             require((dest / "release.json").read_bytes() == raw, "Version collision: release manifest differs.")
+            trusted(dest / "image.id", mode=0o644)
+            require((dest / "image.id").read_text().strip() == descriptor["id"], "Installed image identity differs.")
+            if not inspect_image(descriptor["id"]):
+                # An unused image may have been removed by the operator.
+                # Restore only the exact bundled image, not installed code.
+                with tempfile.TemporaryDirectory(prefix=".image-", dir=releases) as temporary:
+                    load_image(SOURCE, Path(temporary), descriptor)
+            validate_release(dest)
         else:
             stage = releases / (".stage-" + secrets.token_hex(12))
             try:

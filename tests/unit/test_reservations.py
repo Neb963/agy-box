@@ -71,3 +71,22 @@ class ReservationTests(unittest.TestCase):
             self.assertEqual(state.connection.execute("SELECT count(*) FROM relay_reservations").fetchone()[0], 1)
             reserve_start(self.root, state, self.b, DEVICE, OTHER, total_memory=8*GIB)
             self.assertEqual(state.connection.execute("SELECT count(*) FROM relay_reservations").fetchone()[0], 2)
+
+    def test_unprovisioned_box_can_choose_active_relay_without_creation(self):
+        from unittest.mock import patch
+        from agybox.network_lifecycle import switch_relay
+        box = Box(new_id(), "Unprovisioned", "se-sto-wg-001")
+        with State.open(self.root) as state:
+            with admission_lock(self.root / "locks"):
+                state.register_box(box)
+            with patch("agybox.network_lifecycle.catalog_status") as catalog, patch("agybox.runtime._inventory", return_value=set()):
+                result = switch_relay(self.root, state, box.id, "se-sto-wg-002")
+                catalog.return_value.catalog.require_active.assert_called_once_with("se-sto-wg-002")
+                self.assertEqual(result.docker_state, "unprovisioned")
+                self.assertEqual(state.get_box(box.id).relay, "se-sto-wg-002")
+                self.assertIsNone(state.get_box(box.id).container)
+            with patch("agybox.network_lifecycle.catalog_status"), patch("agybox.runtime._inventory", return_value={"c"*64}):
+                with self.assertRaises(ManagerError) as error:
+                    switch_relay(self.root, state, box.id, "se-sto-wg-003")
+                self.assertEqual(error.exception.code, "RECOVERY_REQUIRED")
+                self.assertEqual(state.get_box(box.id).relay, "se-sto-wg-002")

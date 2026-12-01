@@ -107,6 +107,7 @@ def choose_destinations(window, source, preferred, title, *, native=False):
     dialog.add_button("Confirm", Gtk.ResponseType.OK)
     area = dialog.get_content_area()
     area.pack_start(label("Selected running boxes will stop; prior running state is restored when safe. Only explicitly selected replacements overwrite different targets."), False, False, 6)
+    area.pack_start(label("Selected repositories and transcripts may contain credentials or proprietary content. Review the scope; the manager cannot detect every secret."), False, False, 6)
     source_version = window.rows.get(source, {}).get("agy_version") if native else None
     if native:
         area.pack_start(label("Source AGY version (last observed): " + (source_version or "Unknown") +
@@ -289,6 +290,6 @@ def export_host(window, identifier, paths, scope):
     if not identifier or not paths:
         return window.notice("Select content to export.")
     host = choose_host(window, "Choose a NEW export directory", Gtk.FileChooserAction.SAVE, name="agy-box-export")
-    if host and confirmation(window, "Export selected content?", "Create a new local directory; existing paths are never overwritten. Running box stops and restarts when safe."):
+    if host and confirmation(window, "Export selected content?", "Create a new local directory; existing paths are never overwritten. Running box stops and restarts when safe. Review the selected content for credentials and proprietary data; the manager cannot detect every secret."):
         window.submit("export", {"box": identifier, "scope": scope, "host": host, "paths": paths,
                                 "confirmed": True, "leave_stopped": False})

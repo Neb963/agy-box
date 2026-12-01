@@ -93,6 +93,10 @@ def install(root, state, identifier):
         "--connect-timeout 15 --max-time 180 --max-filesize 10485760 -o \"$file\" " + INSTALLER +
         "; /bin/bash \"$file\""
     )
+    # An unsuccessful update may still have changed the installed binary.
+    # Do not present the earlier observation as evidence for this generation.
+    with state.transaction():
+        state.connection.execute("DELETE FROM settings WHERE key=?", ("agy-version:" + box.id,))
     try:
         _docker_output([*args, "/usr/bin/timeout", "--kill-after=10s", "600s",
                         "/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", script], timeout=625)

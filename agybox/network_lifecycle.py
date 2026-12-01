@@ -27,7 +27,7 @@ from .netns import (Namespace, apply_firewall, configure_tunnel, device_public_k
 from .relay import Catalog, Observation, Relay, catalog_status, key32, observe_connection
 from .resolver import replace_resolver
 from .runtime import (_docker_output, inspect_managed, require_daemon_compatible,
-                      require_memory_admission, start_isolated, stop_container, STOPPED)
+                      require_memory_admission, start_isolated, stop_container, registered_presence, STOPPED)
 from .state import State
 from .wireguard_config import Device, read_device
 
@@ -323,7 +323,11 @@ def switch_relay(root: Path, state: State, value: str, selected: str, *,
         box = state.get_box(value)
         catalog_status(root).catalog.require_active(selected)
         status = inspect_managed(box)
-        if status in STOPPED:
+        if status == "unprovisioned":
+            # Do not change a failed creation's settings until all possible
+            # container generations are positively absent.
+            registered_presence(box)
+        if status in STOPPED or status == "unprovisioned":
             if _resource(state, box) or state.connection.execute(
                     "SELECT 1 FROM runtime_reservations WHERE box_id=?", (box.id,)).fetchone() or state.connection.execute(
                     "SELECT 1 FROM relay_reservations WHERE box_id=?", (box.id,)).fetchone():
@@ -334,7 +338,7 @@ def switch_relay(root: Path, state: State, value: str, selected: str, *,
                 state.connection.execute("UPDATE boxes SET relay=? WHERE id=?", (selected, box.id))
                 _store_observation(state, replace(box, relay=selected), Observation("Offline"))
                 transition(state, operation, "committed")
-            return StartResult(operation, "stopped", Observation("Offline"))
+            return StartResult(operation, "unprovisioned" if status == "unprovisioned" else "stopped", Observation("Offline"))
         if status != "running" or not confirmed:
             raise ManagerError("CONFIRM_STOP_START", "Confirm stopping the running box before changing its relay.")
         _stop_locked(root, state, box)

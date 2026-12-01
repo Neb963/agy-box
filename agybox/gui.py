@@ -550,6 +550,7 @@ class Window(Gtk.ApplicationWindow):
                     self.controls[key].set_sensitive(True)
             elif runtime == "unprovisioned":
                 self.controls["retry-create"].set_sensitive(True)
+                self.controls["switch-relay"].set_sensitive(True)
                 self.controls["delete"].set_sensitive(True)
                 self.controls["configure-box"].set_sensitive(True)
         if self.selected in self.terminals:
