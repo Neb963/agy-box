@@ -612,12 +612,29 @@ class WorkerIntegration(unittest.TestCase):
 
     def test_explicit_offline_mode_preserved_after_workspace_change(self):
         from agybox.network_lifecycle import verify_offline, offline_record
+        from agybox.worker import run as run_worker
         box = self.box("Offline rename")
-        started = self.submit("offline-start", {"box": box.id})
+        # Ubuntu CI deliberately does not meet the enforcing SELinux
+        # production admission rule. Prove the installed worker refuses
+        # this host; run the storage/restoration regression with only
+        # that platform check patched in the local test process.
+        denied = self.submit("offline-start", {"box": box.id})
+        self.assertEqual(denied["status"], "failed", denied)
+        self.assertEqual(denied["result"]["code"], "RUNTIME_INCOMPATIBLE", denied)
+
+        def local_worker(command, parameters):
+            with State.open(DATA) as state, patch("agybox.supervisor.launch"):
+                op = sup.submit_guarded(DATA, state, {"command": command, "parameters": parameters})
+            self.operations.append(op)
+            with State.open(DATA) as state, patch("agybox.network_lifecycle.require_daemon_compatible"):
+                run_worker(DATA, state, op)
+                return sup.status(state, op)
+
+        started = local_worker("offline-start", {"box": box.id})
         self.assertEqual(started["status"], "committed", started)
         self.exec(box, "sh", "-c", "printf preserved > /workspace/before")
-        changed = self.submit("rename-file", {"box": box.id, "source": "before", "target": "after",
-                                             "confirmed": True, "leave_stopped": False})
+        changed = local_worker("rename-file", {"box": box.id, "source": "before", "target": "after",
+                                               "confirmed": True, "leave_stopped": False})
         self.assertEqual(changed["status"], "committed", changed)
         self.assertEqual(changed["result"]["restart"][0]["offline"], True)
         with State.open(DATA) as state:

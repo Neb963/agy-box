@@ -177,6 +177,18 @@ def runtime_test():
         docker("exec", "--user", "1000:1000", box.container, "/bin/sh", "-c",
                "printf synthetic > /workspace/canary; printf private > /home/agy/private")
     production_terminal(a)
+    # The unmodified installed worker is tested on the supported host,
+    # including restoration of explicit offline mode without VPN startup.
+    from agybox.network_lifecycle import offline_record, verify_offline
+    changed = submit("rename-file", {"box": a.id, "source": "canary", "target": "renamed-canary",
+                                     "confirmed": True, "leave_stopped": False})
+    assert changed["status"] == "committed" and changed["restart"][0]["offline"] is True, changed
+    with State.open(DATA) as state:
+        registered = state.get_box(a.id)
+        assert offline_record(state, registered)
+        verify_offline(DATA, state, registered)
+    assert docker("exec", "--user", "1000:1000", a.container, "/bin/cat", "/workspace/renamed-canary").stdout == "synthetic"
+    print("PASS: installed Fedora worker preserves explicit offline runtime and renamed data", flush=True)
     assert _mount_label(a) != _mount_label(b)
     # A deliberately unlabeled test-only bind in a different container
     # must not read the other box's private MCS category even as UID 0.
