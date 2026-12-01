@@ -34,6 +34,13 @@ def record_intent(state: State, kind: str, boxes: list[str], payload: dict, *,
     state.connection.execute("INSERT INTO operation_payloads VALUES (?, ?)", (operation, encoded))
     for value in sorted(set(boxes)):
         state.connection.execute("INSERT INTO operation_boxes VALUES (?, ?)", (operation, box_id(value)))
+    if state.parent_operation is not None:
+        for value in set(boxes):
+            if state.connection.execute("SELECT 1 FROM operation_boxes WHERE operation_id=? AND box_id=?",
+                                        (state.parent_operation, value)).fetchone() is None:
+                raise ManagerError("JOURNAL_INVALID", "Child operation exceeds its parent scope.")
+        state.connection.execute("INSERT INTO operation_children VALUES (?, ?)",
+                                 (state.parent_operation, operation))
     return operation
 
 

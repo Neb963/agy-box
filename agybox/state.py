@@ -45,6 +45,11 @@ _SCHEMA = (
         box_id TEXT NOT NULL,
         PRIMARY KEY (operation_id, box_id)
     ) STRICT""",
+    """CREATE TABLE operation_children (
+        parent_id TEXT NOT NULL REFERENCES operations(id) ON DELETE RESTRICT,
+        child_id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE RESTRICT,
+        CHECK (parent_id != child_id)
+    ) STRICT""",
     """CREATE TABLE relay_reservations (
         box_id TEXT PRIMARY KEY REFERENCES boxes(id) ON DELETE RESTRICT,
         device_public_key TEXT NOT NULL, peer_public_key TEXT NOT NULL,
@@ -97,6 +102,7 @@ def _verify_database_files(root: Path) -> None:
 class State:
     def __init__(self, connection: sqlite3.Connection):
         self.connection = connection
+        self.parent_operation: str | None = None
 
     @classmethod
     @contextmanager
@@ -168,7 +174,7 @@ class State:
             if len(rows) != 1 or tuple(rows[0]) != (1, SCHEMA_VERSION):
                 raise ManagerError("STATE_INCOMPATIBLE", "Unsupported state schema; use a compatible release.")
             expected = {"schema_version", "boxes", "operations", "operation_boxes", "relay_reservations", "settings", "operation_payloads",
-                        "runtime_reservations", "network_resources", "network_observations"}
+                        "runtime_reservations", "network_resources", "network_observations", "operation_children"}
             if not expected.issubset(tables):
                 raise ManagerError("STATE_INCOMPATIBLE", "State schema is incomplete; recovery required.")
 
@@ -187,7 +193,8 @@ class State:
         self.require_mutation_safe()
         row = self.connection.execute(
             "SELECT 1 FROM operations o JOIN operation_boxes b ON o.id=b.operation_id "
-            "WHERE b.box_id=? AND o.status IN " + _NONTERMINAL, (value,),
+            "WHERE b.box_id=? AND o.id != COALESCE(?, '') AND o.status IN " + _NONTERMINAL,
+            (value, self.parent_operation),
         ).fetchone()
         if row:
             raise ManagerError("RECOVERY_REQUIRED", "A pending operation must be reconciled first.")

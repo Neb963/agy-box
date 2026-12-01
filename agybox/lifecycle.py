@@ -6,21 +6,22 @@ from pathlib import Path
 
 from .auth import create_unlock_secret
 from .errors import ManagerError
+from .journal import record_intent
 from .locking import admission_lock, box_locks
-from .model import Box, new_id
+from .model import Box, box_id, new_id
 from .runtime import create_container, prepare_new_directories, require_daemon_compatible
 from .state import State, JOURNAL_VERSION
 
 
 def provision_box(root: Path, state: State, name: str, relay: str, image: str,
-                  *, cpus: int, memory_mib: int = 2048) -> Box:
+                  *, cpus: int, memory_mib: int = 2048, identifier: str | None = None) -> Box:
     """Called by future worker only, after relay/image validation.
     
     On any uncertain result retain journal intent and private paths. P5
     recovery will reconcile operation-labeled resources; never delete by name.
     """
     require_daemon_compatible()
-    box = Box(new_id(), name, relay, memory_mib=memory_mib, cpus=cpus)
+    box = Box(new_id() if identifier is None else box_id(identifier), name, relay, memory_mib=memory_mib, cpus=cpus)
     operation = new_id()
     now = datetime.now(timezone.utc).isoformat()
     with box_locks(root / "locks", [box.id]):
@@ -29,10 +30,7 @@ def provision_box(root: Path, state: State, name: str, relay: str, image: str,
             state.connection.execute(
                 "INSERT INTO boxes VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?)",
                 (box.id, box.name, box.relay, box.memory_mib, box.cpus, box.pids_limit, box.mtu))
-            state.connection.execute(
-                "INSERT INTO operations VALUES (?, 'create', ?, 'intent', ?, ?, 0)",
-                (operation, JOURNAL_VERSION, now, now))
-            state.connection.execute("INSERT INTO operation_boxes VALUES (?, ?)", (operation, box.id))
+            record_intent(state, "create", [box.id], {"image": image}, operation_id=operation)
         try:
             with state.transaction():
                 state.connection.execute("UPDATE operations SET status='active' WHERE id=?", (operation,))

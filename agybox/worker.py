@@ -1,0 +1,100 @@
+"""Fixed root systemd worker entry point; no caller-provided executable."""
+from __future__ import annotations
+
+from dataclasses import asdict
+from pathlib import Path
+import time
+
+from .errors import ManagerError
+from .locking import box_locks
+from .model import box_id
+from .state import State
+from . import supervisor as sup
+
+DATA = Path("/var/lib/agy-box")
+
+
+def image(state: State) -> str:
+    from .runtime import image_id
+    row = state.connection.execute("SELECT value FROM settings WHERE key='image'").fetchone()
+    if row is None:
+        raise ManagerError("IMAGE_MISSING", "The installed box image has not been registered.")
+    return image_id(row[0])
+
+
+def execute(data: Path, state: State, command: str, p: dict) -> dict:
+    from . import credentials, lifecycle, network_lifecycle as network
+    from .relay import catalog_status
+    from .resolver import _mount_label
+    if command == "create":
+        catalog_status(data).catalog.require_active(p["relay"])
+        box = lifecycle.provision_box(data, state, p["name"], p["relay"], image(state),
+                                      cpus=p["cpus"], memory_mib=p["memory_mib"], identifier=p["box"])
+        profile = credentials.current(state)
+        if profile:
+            credentials.provision_locked(data, state, box, profile, label=_mount_label(box) or None)
+        return {"box": asdict(state.get_box(box.id))}
+    if command == "start":
+        return asdict(network.start_box(data, state, p["box"]))
+    if command == "stop":
+        return {"operation": network.stop_box(data, state, p["box"])}
+    if command == "reconnect":
+        return asdict(network.reconnect_box(data, state, p["box"]))
+    if command == "switch-relay":
+        return asdict(network.switch_relay(data, state, p["box"], p["relay"], confirmed=p["confirmed"]))
+    if command == "provision-github":
+        return {"status": credentials.provision(data, state, p["box"])}
+    raise ManagerError("INVALID_ARGUMENT", "Unsupported worker command.")
+
+
+def run(data: Path, state: State, operation: str) -> None:
+    row, _, command, boxes, parameters = sup._row(state, operation)
+    if row["status"] != "intent":
+        raise ManagerError("JOURNAL_INVALID", "Only a new intent can start a worker.")
+    with box_locks(data / "locks", boxes):
+        row, _, _, _, _ = sup._row(state, operation)
+        if row["status"] != "intent":
+            raise ManagerError("JOURNAL_INVALID", "Worker intent changed before execution.")
+        state.parent_operation = operation
+        try:
+            if sup.cancelled(state, operation):
+                sup.save_result(state, operation, {"code": "CANCELLED"}, "rolled_back")
+                return
+            from .journal import transition
+            with state.transaction():
+                transition(state, operation, "active")
+            try:
+                result = execute(data, state, command, parameters)
+                if any(child["status"] not in sup.TERMINAL for child in sup.children(state, operation)):
+                    raise ManagerError("RECOVERY_REQUIRED", "A child operation remains unresolved.")
+                sup.save_result(state, operation, result, "committed")
+            except ManagerError as error:
+                unresolved = any(c["status"] not in sup.TERMINAL for c in sup.children(state, operation))
+                sup.save_result(state, operation, {"code": error.code},
+                                "recovery_required" if unresolved or error.code.endswith("UNCERTAIN") else "failed")
+            except Exception:
+                sup.save_result(state, operation, {"code": "RECOVERY_REQUIRED"}, "recovery_required")
+                raise
+        finally:
+            state.parent_operation = None
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 1:
+        return 2
+    try:
+        operation = box_id(argv[0])
+        # Admission lock may be momentarily occupied by publication. Retry
+        # only acquisition, not an already-started mutation.
+        for _ in range(60):
+            try:
+                with State.open(DATA) as state:
+                    run(DATA, state, operation)
+                return 0
+            except ManagerError as error:
+                if error.code != "BOX_BUSY":
+                    return 1
+                time.sleep(0.25)
+        return 1
+    except Exception:
+        return 1

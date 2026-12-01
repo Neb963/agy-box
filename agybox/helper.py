@@ -16,14 +16,48 @@ ROOT = Path("/var/lib/agy-box")
 
 
 def parse(argv: list[str]) -> tuple[str, str | None]:
-    if len(argv) == 1 and argv[0] in ("status", "list"):
+    if len(argv) == 1 and argv[0] in ("status", "list", "submit", "operations", "catalog", "import-device"):
         return argv[0], None
-    if len(argv) == 2 and argv[0] == "box-status":
+    if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover"):
         return argv[0], box_id(argv[1])
     raise ManagerError("INVALID_ARGUMENT", "Use status, list, or box-status <box UUID>.")
 
 
 def dispatch(state: State, command: str, value: str | None) -> dict:
+    from . import supervisor
+    if command == "submit" and value is None:
+        raw = sys.stdin.buffer.read(65537)
+        if len(raw) > 65536:
+            raise ManagerError("INVALID_ARGUMENT", "Worker request exceeds input bound.")
+        try:
+            request = json.loads(raw)
+        except (ValueError, UnicodeError):
+            raise ManagerError("INVALID_ARGUMENT", "Invalid worker JSON.") from None
+        return {"operation": supervisor.submit_guarded(ROOT, state, request)}
+    if command == "operation-status" and value is not None:
+        return supervisor.status(state, value)
+    if command == "cancel" and value is not None:
+        return supervisor.cancel(state, value)
+    if command == "recover" and value is not None:
+        return supervisor.recover(ROOT, state, value)
+    if command == "operations" and value is None:
+        rows = state.connection.execute(
+            "SELECT o.id FROM operations o JOIN operation_payloads p ON o.id=p.operation_id "
+            "WHERE json_type(p.payload_json,'$.worker_request')='object' ORDER BY o.created_utc DESC LIMIT 100")
+        return {"operations": [supervisor.status(state, row[0]) for row in rows]}
+    if command == "catalog" and value is None:
+        from .relay import catalog_status
+        result = catalog_status(ROOT)
+        return {"catalog": asdict(result.catalog), "stale": result.stale}
+    if command == "import-device" and value is None:
+        from .locking import admission_lock
+        from .wireguard_config import import_device
+        raw = sys.stdin.buffer.read(65537)
+        if len(raw) > 65536:
+            raise ManagerError("INVALID_ARGUMENT", "Device configuration exceeds input bound.")
+        with admission_lock(ROOT / "locks"):
+            import_device(ROOT, raw)
+        return {"imported": True}
     if command == "status" and value is None:
         return {"schema_version": SCHEMA_VERSION, "pending_operations": state.pending_count()}
     if command == "list" and value is None:

@@ -6,6 +6,7 @@ import fcntl
 import os
 from pathlib import Path
 import stat
+import threading
 from typing import Iterator
 
 from .errors import ManagerError
@@ -71,14 +72,28 @@ def lock_file(path: Path, *, shared: bool = False, lifetime: bool = False) -> It
         os.close(fd)
 
 
+_held = threading.local()
+
+
 @contextmanager
 def box_locks(directory: Path, ids: list[str]) -> Iterator[None]:
     private_dir(directory)
     ordered = sorted(set(box_id(value) for value in ids))
+    key = (os.getpid(), directory)
+    previous = getattr(_held, "boxes", None)
+    if previous is not None and previous[0] == key:
+        if not set(ordered).issubset(previous[1]):
+            raise ManagerError("LOCK_SCOPE", "Nested operation cannot expand its box lock scope.")
+        yield
+        return
     with ExitStack() as stack:
         for value in ordered:
             stack.enter_context(lock_file(directory / (value + ".lock")))
-        yield
+        _held.boxes = (key, frozenset(ordered))
+        try:
+            yield
+        finally:
+            _held.boxes = previous
 
 
 @contextmanager
