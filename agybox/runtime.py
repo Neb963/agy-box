@@ -25,20 +25,31 @@ CAPABILITIES = frozenset({"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID",
                           "SETGID", "SETUID", "KILL", "SETFCAP"})
 STOPPED = frozenset({"created", "exited"})
 GIB = 1024**3
+AUTH_RUNTIME = "/run/agy-box"
+AUTH_TMPFS = "rw,nosuid,nodev,noexec,size=16m,mode=0700,uid=1000,gid=1000"
 _LIMIT = 1024 * 1024
 
 
-def _docker_output(arguments: list[str], *, timeout: int = 30) -> bytes:
+def _docker_output(arguments: list[str], *, timeout: int = 30, data: bytes | None = None) -> bytes:
     """Internal fixed call sites only; never forward owner or box argv."""
     args = [DOCKER, "--host", "unix:///var/run/docker.sock", *arguments]
+    if data is not None and (type(data) is not bytes or len(data) > 4096):
+        raise ManagerError("INVALID_ARGUMENT", "Invalid private control input.")
     try:
-        process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        process = subprocess.Popen(args, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, cwd="/", env=SAFE_ENV,
                                    close_fds=True, start_new_session=True)
     except OSError:
         raise ManagerError("RUNTIME_UNAVAILABLE", "Docker is unavailable; check the daemon.") from None
     try:
         deadline = time.monotonic() + timeout
+        if data is not None:
+            assert process.stdin is not None
+            try:
+                process.stdin.write(data)
+                process.stdin.close()
+            except BrokenPipeError:
+                raise ManagerError("RUNTIME_COMMAND_FAILED", "Docker private input was rejected.") from None
         data = bytearray()
         assert process.stdout is not None
         with selectors.DefaultSelector() as selector:
@@ -66,6 +77,8 @@ def _docker_output(arguments: list[str], *, timeout: int = 30) -> bytes:
             process.wait()
         if process.stdout is not None:
             process.stdout.close()
+        if process.stdin is not None and not process.stdin.closed:
+            process.stdin.close()
 
 
 def _inspect_output(value: str) -> bytes:
@@ -180,6 +193,7 @@ def create_arguments(root: Path, box: Box, operation: str, image: str) -> list[s
             "--cpus", str(box.cpus), "--pids-limit", str(box.pids_limit),
             "--volume", f"{home}:/home/agy:Z",
             "--volume", f"{workspace}:/workspace:Z",
+            "--tmpfs", AUTH_RUNTIME + ":" + AUTH_TMPFS,
             "--no-healthcheck"]
     for capability in sorted(CAPABILITIES):
         args += ["--cap-add", capability]
@@ -195,7 +209,15 @@ def verify_config(root: Path, box: Box) -> None:
     try:
         def caps(values):
             return {v.removeprefix("CAP_") for v in (values or [])}
-        mount_values = {(m["Type"], m["Source"], m["Destination"], m["RW"]) for m in mounts}
+        bind_mounts = [m for m in mounts if m["Type"] == "bind"]
+        other_mounts = [m for m in mounts if m["Type"] != "bind"]
+        mount_values = {(m["Type"], m["Source"], m["Destination"], m["RW"]) for m in bind_mounts}
+        tmpfs = host["Tmpfs"]
+        runtime_mount_ok = (set(tmpfs) == {AUTH_RUNTIME}
+                            and set(tmpfs[AUTH_RUNTIME].split(",")) == set(AUTH_TMPFS.split(","))
+                            and len(other_mounts) <= 1
+                            and all(m["Type"] == "tmpfs" and m["Destination"] == AUTH_RUNTIME
+                                    and not m.get("Source") and m["RW"] for m in other_mounts))
         expected = {("bind", str(home), "/home/agy", True),
                     ("bind", str(workspace), "/workspace", True)}
         valid = (
@@ -215,7 +237,7 @@ def verify_config(root: Path, box: Box) -> None:
             and caps(host["CapDrop"]) == {"ALL"}
             and caps(host["CapAdd"]) == CAPABILITIES
             and set(host["Binds"]) == {f"{home}:/home/agy:Z", f"{workspace}:/workspace:Z"}
-            and len(mounts) == 2 and mount_values == expected
+            and len(bind_mounts) == 2 and mount_values == expected and runtime_mount_ok
             and config["User"] == "1000:1000"
             and not config.get("Entrypoint")
             and config["Cmd"] == ["/usr/bin/sleep", "infinity"])

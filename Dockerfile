@@ -17,6 +17,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && git config --system --add include.path '/home/agy/.config/agy-box/git-identity.gitconfig' \
     && install -d -m 0755 /usr/share/agy-box \
     && dpkg-query -W -f='${binary:Package}\t${Version}\n' | LC_ALL=C sort > /usr/share/agy-box/packages.tsv
+COPY --chown=0:0 --chmod=0555 container/auth_session.py /usr/local/lib/agy-box/auth_session.py
 ENV HOME=/home/agy LANG=C.UTF-8 TERM=xterm-256color
 USER 1000:1000
 WORKDIR /workspace

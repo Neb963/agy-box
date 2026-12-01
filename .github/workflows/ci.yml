@@ -43,7 +43,7 @@ jobs:
           echo "Commit: $GITHUB_SHA"
           python3 --version
           for script in tests/probes/*.sh tests/integration/*.sh; do bash -n "$script"; done
-          python3 -m compileall -q agybox tests/unit bin/agy-box-helper
+          python3 -m compileall -q agybox container tests/unit tests/integration bin/agy-box-helper
           python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
           python3 -m compileall -q tests/probes
           python3 -m unittest discover -s tests/probes -p 'test_*.py' -v

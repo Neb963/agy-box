@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .auth import create_unlock_secret
 from .errors import ManagerError
 from .locking import admission_lock, box_locks
 from .model import Box, new_id
@@ -36,6 +37,7 @@ def provision_box(root: Path, state: State, name: str, relay: str, image: str,
             with state.transaction():
                 state.connection.execute("UPDATE operations SET status='active' WHERE id=?", (operation,))
             prepare_new_directories(root, box)
+            create_unlock_secret(root, box.id)
             created = create_container(root, box, operation, image)
             with admission_lock(root / "locks"), state.transaction():
                 updated = state.connection.execute("UPDATE boxes SET container=? WHERE id=? AND container IS NULL",
