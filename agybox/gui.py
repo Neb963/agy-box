@@ -264,6 +264,7 @@ class Window(Gtk.ApplicationWindow):
                                  ("retry-create", "Retry creation"), ("rebuild", "Rebuild"), ("delete", "Delete")):
             self.controls[command] = button(caption, lambda _, c=command: self.action(c), actions)
         self.controls["switch-relay"] = button("Relay…", lambda _: self.switch(), actions)
+        self.controls["configure-box"] = button("Limits…", lambda _: self.configure(), actions)
         self.views = Gtk.Stack()
         switcher = Gtk.StackSwitcher(stack=self.views)
         content.pack_start(switcher, False, False, 0)
@@ -530,6 +531,8 @@ class Window(Gtk.ApplicationWindow):
         box = row["box"]
         observation = row.get("observation")
         message = self.state_text(row) + "  ·  Relay: " + box["relay"]
+        if "memory_mib" in box:
+            message += f"  ·  {box['memory_mib']} MiB · {box['cpus']} CPUs · MTU {box['mtu']}"
         if observation:
             message += "  ·  Last observation: " + observation["status"] + " (" + observation["observed_utc"] + ")"
             if observation.get("observed_exit"):
@@ -540,7 +543,7 @@ class Window(Gtk.ApplicationWindow):
         if self.ready and not row["busy"] and self.selected not in self.inflight:
             runtime = row["docker_state"]
             if runtime in ("created", "exited"):
-                for key in ("start", "offline-start", "switch-relay", "rebuild", "delete"):
+                for key in ("start", "offline-start", "switch-relay", "rebuild", "delete", "configure-box"):
                     self.controls[key].set_sensitive(True)
             elif runtime == "running":
                 for key in ("stop", "reconnect", "observe", "switch-relay"):
@@ -548,6 +551,7 @@ class Window(Gtk.ApplicationWindow):
             elif runtime == "unprovisioned":
                 self.controls["retry-create"].set_sensitive(True)
                 self.controls["delete"].set_sensitive(True)
+                self.controls["configure-box"].set_sensitive(True)
         if self.selected in self.terminals:
             self.terminals[self.selected].update(row)
 
@@ -592,6 +596,36 @@ class Window(Gtk.ApplicationWindow):
             p["confirmed"] = True
         self.submit(command, p)
 
+    def configure(self):
+        identifier = self.selected
+        row = self.rows.get(identifier)
+        if not row or row["busy"] or row["docker_state"] not in ("created", "exited", "unprovisioned"):
+            return self.notice("Stop the selected box before changing limits.")
+        box = row["box"]
+        d = Gtk.Dialog(title="Resource limits", transient_for=self, modal=True)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        d.add_button("Apply", Gtk.ResponseType.OK)
+        memory = Gtk.SpinButton.new_with_range(6, max(32768, box["memory_mib"]), 1)
+        cpu = Gtk.SpinButton.new_with_range(1, max(os.cpu_count() or 1, box["cpus"]), 1)
+        mtu = Gtk.SpinButton.new_with_range(576, 1500, 1)
+        memory.set_value(box["memory_mib"]); cpu.set_value(box["cpus"]); mtu.set_value(box["mtu"])
+        grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin=12)
+        grid.attach(label("Change limits without replacing the stopped box or its installed packages."), 0, 0, 2, 1)
+        for n, (caption, widget) in enumerate((("Memory MiB", memory), ("CPUs", cpu), ("Tunnel MTU", mtu)), 1):
+            widget.get_accessible().set_name(caption)
+            grid.attach(label(caption), 0, n, 1, 1)
+            grid.attach(widget, 1, n, 1, 1)
+        d.get_content_area().add(grid)
+        d.show_all()
+        accepted = d.run() == Gtk.ResponseType.OK
+        values = {"box": identifier, "memory_mib": memory.get_value_as_int(), "cpus": cpu.get_value_as_int(),
+                  "mtu": mtu.get_value_as_int()}
+        d.destroy()
+        if accepted:
+            if self.selected != identifier:
+                return self.notice("Selection changed; select the box again.")
+            self.submit("configure-box", values)
+
     def relay_dialog(self, title, initial, callback, *, create=False, force=False, draft=None):
         def loaded(result):
             relays = result["catalog"]["relays"]
@@ -619,11 +653,13 @@ class Window(Gtk.ApplicationWindow):
             name = entry(values.get("name", "New box"))
             memory = Gtk.SpinButton.new_with_range(256, 32768, 256)
             cpu = Gtk.SpinButton.new_with_range(1, max(1, os.cpu_count() or 1), 1)
+            mtu = Gtk.SpinButton.new_with_range(576, 1500, 1)
+            mtu.set_value(values.get("mtu", 1280))
             memory.set_value(values.get("memory_mib", 2048))
             cpu.set_value(values.get("cpus", min(2, os.cpu_count() or 1)))
             fields = [("Search relay", search), ("Relay", relay)]
             if create:
-                fields = [("Name", name), *fields, ("Memory MiB", memory), ("CPUs", cpu)]
+                fields = [("Name", name), *fields, ("Memory MiB", memory), ("CPUs", cpu), ("Tunnel MTU", mtu)]
             detail = "Stale cached catalog; Refresh catalog to retry." if result["stale"] else "Choose an exact active relay."
             d = Gtk.Dialog(title=title, transient_for=self, modal=True)
             d.add_button("Cancel", Gtk.ResponseType.CANCEL)
@@ -641,7 +677,8 @@ class Window(Gtk.ApplicationWindow):
             selected = relay.get_active_id()
             values = {"relay": selected}
             if create:
-                values.update(name=name.get_text(), memory_mib=memory.get_value_as_int(), cpus=cpu.get_value_as_int())
+                values.update(name=name.get_text(), memory_mib=memory.get_value_as_int(), cpus=cpu.get_value_as_int(),
+                              mtu=mtu.get_value_as_int())
             d.destroy()
             if response == 10:
                 return self.relay_dialog(title, selected or initial, callback, create=create, force=True, draft=values)

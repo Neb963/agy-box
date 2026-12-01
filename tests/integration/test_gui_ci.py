@@ -81,3 +81,22 @@ class GuiTests(unittest.TestCase):
             self.assertFalse(view.get_allow_hyperlink())
         finally:
             w.destroy()
+
+    def test_resource_controls_available_for_stopped_box(self):
+        app = Gtk.Application(application_id="io.agybox.TestLimits")
+        app.register(None)
+        w = Window(app, schedule=False)
+        try:
+            identifier = new_id()
+            row = {"box": {"id": identifier, "name": "Limits", "relay": "se-sto-wg-001",
+                           "memory_mib": 2048, "cpus": 1, "mtu": 1280},
+                   "busy": False, "docker_state": "exited", "offline": False, "observation": None}
+            w.accept_overview([row], [])
+            w.set_selection(identifier)
+            self.assertTrue(w.controls["configure-box"].get_sensitive())
+            row["docker_state"] = "running"
+            w.accept_overview([row], [])
+            self.assertFalse(w.controls["configure-box"].get_sensitive())
+            self.assertIn("2048 MiB", w.status.get_text())
+        finally:
+            w.destroy()

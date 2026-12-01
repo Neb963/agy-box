@@ -538,3 +538,61 @@ class WorkerIntegration(unittest.TestCase):
         self.assertEqual(inspect_managed(b), "running")
         stop_container(b)
         print("PASS: stale boot reservation reconciled by installed stop worker; unrelated running box unchanged")
+
+    def test_change_stopped_resource_limits_preserves_generation(self):
+        from agybox.runtime import verify_config
+        a = self.box("Resource limits")
+        start_isolated(DATA, a)
+        self.exec(a, "sh", "-c", "printf preserved > /workspace/limit-canary")
+        request = {"box": a.id, "memory_mib": 512, "cpus": 1, "mtu": 1200}
+        denied = self.submit("configure-box", request)
+        self.assertEqual(denied["status"], "failed", denied)
+        self.assertEqual(denied["result"]["code"], "BOX_RUNNING")
+        stop_container(a)
+        changed = self.submit("configure-box", request)
+        self.assertEqual(changed["status"], "committed", changed)
+        with State.open(DATA) as state:
+            new = state.get_box(a.id)
+            self.assertEqual((new.container, new.memory_mib, new.cpus, new.mtu),
+                             (a.container, 512, 1, 1200))
+            verify_config(DATA, new)
+        start_isolated(DATA, new)
+        self.assertEqual(self.exec(new, "cat", "/workspace/limit-canary"), "preserved")
+        self.assertEqual(self.exec(new, "cat", "/sys/fs/cgroup/memory.max").strip(), str(512*1024**2))
+        stop_container(new)
+        print("PASS: stopped Docker update preserves generation and workspace, with verified new cgroup limit")
+
+    def test_limit_change_crash_boundaries(self):
+        from agybox.limits import configure
+        from agybox.journal import transition
+        from agybox.locking import box_locks
+        import signal
+        box = self.box("Limit crash recovery")
+        request = {"box": box.id, "memory_mib": 768, "cpus": 1, "mtu": 1300}
+        for cut, expected in (("limits-prepared", "rolled_back"), ("limits-acknowledged", "committed")):
+            with State.open(DATA) as state:
+                with patch("agybox.supervisor.launch"):
+                    op = sup.submit_guarded(DATA, state, {"command": "configure-box", "parameters": request})
+                self.operations.append(op)
+                with state.transaction():
+                    transition(state, op, "active")
+            pid = os.fork()
+            if pid == 0:
+                with State.open(DATA) as state, box_locks(DATA / "locks", [box.id]):
+                    state.parent_operation = op
+                    def boundary(name):
+                        if name == cut:
+                            os.kill(os.getpid(), signal.SIGKILL)
+                    configure(DATA, state, request, boundary=boundary)
+                os._exit(3)
+            _, status = os.waitpid(pid, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), -signal.SIGKILL)
+            with State.open(DATA) as state:
+                self.assertEqual(sup.recover(DATA, state, op)["status"], expected)
+                self.assertEqual(sup.recover(DATA, state, op)["status"], expected)
+                new = state.get_box(box.id)
+                self.assertEqual(new.container, box.container)
+                self.assertEqual(new.memory_mib, 768 if expected == "committed" else box.memory_mib)
+                from agybox.runtime import verify_config
+                verify_config(DATA, new)
+        print("PASS: SIGKILL before resource mutation and after acknowledgement recovers idempotently")
