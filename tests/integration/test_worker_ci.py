@@ -323,8 +323,16 @@ class WorkerIntegration(unittest.TestCase):
         self.exec(b, "sh", "-c", f"mkdir -p ~/{base}/conversations ~/.config/gh; printf canary > ~/.config/gh/hosts.yml; printf stale > ~/{base}/conversations/{identifier}.db-wal")
         stop_container(b)
         with State.open(DATA) as state:
+            # Synthetic observed versions; no provider account, CLI login
+            # or remote access. Metadata is associated with the exact box.
+            from agybox.agy_install import observe_version
+            for box, version in ((a, "1.2.3"), (b, "2.0.0")):
+                with patch("agybox.agy_install.inspect_managed", return_value="running"), patch("agybox.agy_install.version", return_value={"version": version}):
+                    observe_version(state, box)
             found = conversations(DATA, state, a.id)["conversations"]
-            self.assertTrue(next(x for x in found if x["id"] == identifier)["native"])
+            selected = next(x for x in found if x["id"] == identifier)
+            self.assertTrue(selected["native"])
+            self.assertEqual(selected["version"], "1.2.3")
         policy = {"source": a.id, "paths": [identifier], "destinations": [b.id],
                   "replace": [b.id], "confirmed": True, "leave_stopped": True}
         result = self.submit("transfer", dict(policy, scope="markdown"))
@@ -332,10 +340,14 @@ class WorkerIntegration(unittest.TestCase):
         home = DATA / "boxes" / b.id / "home"
         md = home / ".agy-box/handoffs" / (identifier + ".md")
         self.assertIn("synthetic context", md.read_text())
+        self.assertIn("Source CLI version (last observed): 1.2.3", md.read_text())
         self.assertIn("Partial", md.read_text())
         self.assertFalse((home / base / "conversations" / (identifier + ".db")).exists())
         result = self.submit("transfer", dict(policy, scope="native"))
         self.assertEqual(result["result"]["destinations"][0]["status"], "committed", result)
+        outcome = result["result"]["destinations"][0]
+        self.assertEqual((outcome["source_version"], outcome["destination_version"]), ("1.2.3", "2.0.0"))
+        self.assertIn("Different last-observed", outcome["version_warning"])
         db = home / base / "conversations" / (identifier + ".db")
         with sqlite3.connect(db) as conn:
             self.assertEqual(conn.execute("select v from sample").fetchone(), (42,))

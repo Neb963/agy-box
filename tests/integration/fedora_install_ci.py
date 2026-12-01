@@ -180,12 +180,23 @@ def runtime_test():
     assert _mount_label(a) != _mount_label(b)
     # A deliberately unlabeled test-only bind in a different container
     # must not read the other box's private MCS category even as UID 0.
-    name = "agybox-fedora-cross-label-" + new_id()
-    foreign = docker("run", "--rm", "--name", name, "--network", "none",
-                     "--user", "0:0", "--cap-drop", "ALL", "--read-only",
-                     "--mount", f"type=bind,src={DATA / 'boxes' / a.id / 'home'},dst=/foreign,readonly",
-                     "--entrypoint", "/bin/cat", image, "/foreign/private", check=False)
-    assert foreign.returncode != 0 and "private" not in foreign.stdout
+    # Matching owner UID, and separately root with DAC_OVERRIDE, exclude
+    # ordinary Unix ownership as the reason for denial. The test-only
+    # container receives an existing bind with NO relabel option.
+    for user, extra in (("1000:1000", []), ("0:0", ["--cap-add", "DAC_OVERRIDE"])):
+        name = "agybox-fedora-cross-label-" + new_id()
+        foreign_id = docker("create", "--name", name, "--network", "none", "--user", user,
+                            "--cap-drop", "ALL", *extra, "--read-only",
+                            "--mount", f"type=bind,src={DATA / 'boxes' / a.id / 'home'},dst=/foreign,readonly",
+                            "--entrypoint", "/bin/cat", image, "/foreign/private").stdout.strip()
+        try:
+            context = docker("inspect", "--format", "{{.ProcessLabel}}", foreign_id).stdout.strip()
+            assert context.split(":", 3)[3] != _mount_label(a).split(":", 3)[3], context
+            foreign = docker("start", "--attach", foreign_id, check=False)
+            assert foreign.returncode != 0 and not foreign.stdout.strip() and "Permission denied" in foreign.stderr
+        finally:
+            docker("rm", "-f", foreign_id)
+    assert docker("exec", "--user", "1000:1000", a.container, "/bin/cat", "/home/agy/private").stdout == "private"
     print("PASS: two actual distinct MCS categories and denied cross-label read", flush=True)
     for box in (a, b):
         submit("stop", {"box": box.id})

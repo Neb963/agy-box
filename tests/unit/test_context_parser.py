@@ -110,3 +110,10 @@ class ContextParser(unittest.TestCase):
         (self.scratch / (self.identifier + ".md")).unlink()
         with self.assertRaises(parser.Invalid):
             parser.markdown(1)
+
+    def test_markdown_version_is_optional_and_strict(self):
+        with self.assertRaises(parser.Invalid):
+            parser.markdown(1024**2, "1.2.3\n# injected")
+        parser.markdown(1024**2, "1.2.3")
+        text = (self.scratch / (self.identifier + ".md")).read_text()
+        self.assertIn("Source CLI version (last observed): 1.2.3", text)
