@@ -339,6 +339,34 @@ def verify_unmapped_user_namespace(box: Box) -> None:
         raise ManagerError("RUNTIME_CHANGED", "Container identity changed during verification.")
 
 
+def verify_mount_contexts(root: Path, box: Box, *, running: bool) -> None:
+    """Check the private mount categories and, when running, actual process context."""
+    from .resolver import _mount_label
+    label = _mount_label(box)
+    if not label:
+        # Generic hosted CI only; production admission requires SELinux.
+        return
+    try:
+        for path in _box_directories(root, box):
+            observed = os.getxattr(path, "security.selinux", follow_symlinks=False).rstrip(b"\0").decode("ascii")
+            if observed != label:
+                raise ValueError()
+        if running:
+            pid = _json_inspect(box, "{{json .State.Pid}}")
+            reported = _json_inspect(box, "{{json .ProcessLabel}}")
+            if type(pid) is not int or pid <= 1 or type(reported) is not str:
+                raise ValueError()
+            context = reported.split(":", 3)
+            if (len(context) != 4 or context[2] != "container_t"
+                    or context[3] != label.split(":", 3)[3]):
+                raise ValueError()
+            actual = Path(f"/proc/{pid}/attr/current").read_text(encoding="ascii").strip().rstrip("\0")
+            if actual != reported or inspect_managed(box) != "running" or _json_inspect(box, "{{json .State.Pid}}") != pid:
+                raise ValueError()
+    except (OSError, UnicodeError, ValueError):
+        raise ManagerError("RUNTIME_LABEL", "Container process or private mount SELinux context differs from its registered category.") from None
+
+
 def start_isolated(root: Path, box: Box) -> None:
     """Runtime primitive only; P2/P1c own tunnel/authentication readiness."""
     verify_config(root, box)
@@ -348,6 +376,7 @@ def start_isolated(root: Path, box: Box) -> None:
     elif status != "running":
         raise ManagerError("RUNTIME_STATE", "Container cannot start in its observed state.")
     verify_unmapped_user_namespace(box)
+    verify_mount_contexts(root, box, running=True)
 
 
 def stop_container(box: Box) -> None:

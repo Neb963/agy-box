@@ -90,3 +90,24 @@ def clone_private(source: Root, source_parts: Parts, stage: Root, stage_parts: P
         raise ManagerError("PRIVATE_COPY_METADATA", "Private clone shares an original inode.")
     _cancelled(cancel)
     return copied
+
+
+def verify_private_labels(root: Root, parts: Parts, label: str) -> None:
+    """After the candidate is stopped, verify every mounted entry's private category."""
+    from .staging import LABEL
+    if not label:
+        return
+    if not LABEL.fullmatch(label):
+        raise ManagerError("RUNTIME_LABEL", "Invalid private mount label.")
+    for entry in scan_entries(root, parts):
+        path = parts + entry.path
+        with root.parent(path) as (parent, name), root.entry(path) as (_fd, info):
+            if Identity.from_stat(info) != entry.identity:
+                raise ManagerError("SOURCE_CHANGED", "Private data identity changed during label verification.")
+            try:
+                actual = os.getxattr(fd_operand(parent, name), SELINUX_XATTR,
+                                     follow_symlinks=False).rstrip(b"\0").decode("ascii")
+            except (OSError, UnicodeError):
+                raise ManagerError("RUNTIME_LABEL", "Cannot verify private data label.") from None
+            if actual != label:
+                raise ManagerError("RUNTIME_LABEL", "Rebuilt private data has an unexpected SELinux context.")

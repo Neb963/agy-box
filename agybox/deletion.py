@@ -151,8 +151,8 @@ def _recover_probe(base: Root, record: dict, operation: str) -> None:
 
 
 def _probe(state: State, operation: str, base: Root, payload: dict,
-           boundary: Callable[[str], None]) -> None:
-    record = payload["deletion"]
+           boundary: Callable[[str], None], *, record_key: str = "deletion") -> None:
+    record = payload[record_key]
     target_path = _probe_path(operation)
     src_path = ("probe-0000",)
     with base.directory(("boxes",)) as target_fd, base.directory(("backups", operation)) as stage_fd:
@@ -172,7 +172,7 @@ def _probe(state: State, operation: str, base: Root, payload: dict,
         record["probe_identity"] = identity.to_json()
         _save(state, operation, payload)
         _rename(stage, src_path, target, target_path, identity)
-        boundary("delete-probe-in-boxes")
+        boundary(("delete" if record_key == "deletion" else "rebuild") + "-probe-in-boxes")
         _rename(target, target_path, stage, src_path, identity)
         _remove_probe(stage, target, {"index": 0, "target": list(target_path),
                                      "identity": identity.to_json()})

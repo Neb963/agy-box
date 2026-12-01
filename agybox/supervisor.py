@@ -45,9 +45,9 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
         identifier = new_id() if initial else box_id(p["box"])
         Box(identifier, p["name"], p["relay"], memory_mib=p["memory_mib"], cpus=p["cpus"])
         return command, [identifier], dict(p, box=identifier)
-    if command == "delete":
+    if command in ("delete", "rebuild"):
         if set(p) != {"box", "confirmed"} or p["confirmed"] is not True:
-            raise ManagerError("CONFIRM_DELETE", "Explicit box deletion confirmation is required.")
+            raise ManagerError("CONFIRM_" + command.upper(), "Explicit destructive lifecycle confirmation is required.")
         return command, [box_id(p["box"])], dict(p)
     if command in ("start", "stop", "reconnect", "provision-github"):
         if set(p) != {"box"}:
@@ -233,6 +233,9 @@ def recover(data: Path, state: State, operation: str) -> dict:
                         elif child["kind"] == "delete":
                             from .deletion import recover_delete
                             recover_delete(data, state, child["id"])
+                        elif child["kind"] == "rebuild":
+                            from .rebuild import recover_rebuild
+                            recover_rebuild(data, state, child["id"])
                         elif child["kind"] in ("transfer", "provision-github"):
                             # No filesystem publication before prepare.
                             with state.transaction():
@@ -248,11 +251,11 @@ def recover(data: Path, state: State, operation: str) -> dict:
                     # A durable deletion retirement may have completed during
                     # recovery. Do not report that removed registration as
                     # rolled back, and retain the child outcome evidence.
-                    deleted = any(c["kind"] == "delete" and c["status"] == "committed" for c in settled)
+                    retired = any(c["kind"] in ("delete", "rebuild") and c["status"] == "committed" for c in settled)
                     save_result(state, operation,
                                 {"recovered": True, "children": [{"id": c["id"], "kind": c["kind"],
                                                                    "status": c["status"]} for c in settled]},
-                                "committed" if deleted else "rolled_back")
+                                "committed" if retired else "rolled_back")
                 except Exception:
                     with state.transaction():
                         transition(state, operation, "recovery_required")

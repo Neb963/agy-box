@@ -40,6 +40,9 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
     if command == "delete":
         from .deletion import delete_box
         return delete_box(data, state, p["box"], confirmed=p["confirmed"])
+    if command == "rebuild":
+        from .rebuild import rebuild_box
+        return rebuild_box(data, state, p["box"], image(state), confirmed=p["confirmed"])
     if command == "start":
         return asdict(network.start_box(data, state, p["box"]))
     if command == "stop":

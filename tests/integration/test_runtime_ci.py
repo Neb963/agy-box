@@ -167,6 +167,109 @@ class RuntimeIntegration(unittest.TestCase):
     def test_delete_crash_after_runtime_removal(self):
         self._kill_delete("delete-runtime-removed", committed=True)
 
+    def _rebuild_fixture(self):
+        with State.open(self.root) as state:
+            old = self.provision(state, "Rebuild candidate", "se-sto-wg-001")
+        start_isolated(self.root, old)
+        self.auth_ready(old)
+        self.exec(old, "sh", "-c", "printf original > /workspace/value; ln -s /usr/bin /home/agy/absolute-link")
+        self.exec(old, "sh", "-c", "printf package-layer > /usr/local/bin/rebuild-fixture", root=True)
+        docker("exec", "-i", "--user", "1000:1000", "-e", "DBUS_SESSION_BUS_ADDRESS=" + ADDRESS,
+               "-e", "XDG_RUNTIME_DIR=/run/agy-box", old.container,
+               "/usr/bin/secret-tool", "store", "--label=synthetic-rebuild", "agybox-ci", "rebuild",
+               data="synthetic-rebuild-keyring")
+        stop_container(old)
+        return old
+
+    def _check_rebuild(self, old, result, original, unlock, *, committed):
+        from agybox.runtime import registered_presence
+        with State.open(self.root) as state:
+            current = state.get_box(old.id)
+            self.assertEqual(state.pending_count(), 0)
+            self.assertEqual(state.connection.execute("SELECT count(*) FROM runtime_reservations").fetchone()[0], 0)
+        self.assertEqual(read_unlock_secret(self.root, old.id), unlock)
+        root = self.root / "boxes" / old.id
+        self.assertEqual((root / "workspace/value").read_text(), "original")
+        self.assertEqual(os.readlink(root / "home/absolute-link"), "/usr/bin")
+        if committed:
+            self.assertNotEqual(current.container, old.container)
+            self.owned.append(current)
+            self.assertNotEqual(root.stat().st_ino, original)
+            self.assertEqual((self.root / "backups" / result / "box").stat().st_ino, original)
+            self.assertNotEqual(docker("inspect", old.container, check=False).returncode, 0)
+        else:
+            self.assertEqual(current, old)
+            self.assertEqual(root.stat().st_ino, original)
+            self.assertFalse((self.root / "backups" / result / "box").exists())
+            self.assertFalse((root / "workspace/candidate-only").exists())
+        self.assertIn(registered_presence(current), ("created", "exited"))
+        start_isolated(self.root, current)
+        self.auth_ready(current)
+        lookup = docker("exec", "--user", "1000:1000", "-e", "DBUS_SESSION_BUS_ADDRESS=" + ADDRESS,
+                        "-e", "XDG_RUNTIME_DIR=/run/agy-box", current.container,
+                        "/usr/bin/secret-tool", "lookup", "agybox-ci", "rebuild")
+        self.assertEqual(lookup.stdout.strip(), "synthetic-rebuild-keyring")
+        exists = self.exec(current, "test", "-e", "/usr/local/bin/rebuild-fixture", check=False)
+        self.assertEqual(exists.returncode == 0, not committed)
+        stop_container(current)
+
+    def test_rebuild_preserves_private_data_and_resets_layer(self):
+        from agybox.rebuild import rebuild_box
+        old = self._rebuild_fixture()
+        original = (self.root / "boxes" / old.id).stat().st_ino
+        unlock = read_unlock_secret(self.root, old.id)
+        with State.open(self.root) as state, patch("agybox.rebuild.require_daemon_compatible"):
+            result = rebuild_box(self.root, state, old.id, self.image, confirmed=True)
+            self.owned.append(state.get_box(old.id))
+        self._check_rebuild(old, result["backup"], original, unlock, committed=True)
+
+    def _kill_rebuild(self, step, *, committed):
+        from agybox.rebuild import rebuild_box, recover_rebuild
+        old = self._rebuild_fixture()
+        original = (self.root / "boxes" / old.id).stat().st_ino
+        unlock = read_unlock_secret(self.root, old.id)
+        pid = os.fork()
+        if pid == 0:
+            def boundary(name):
+                if name == step:
+                    if step == "rebuild-candidate-running":
+                        # The actual replacement writes after the original
+                        # directory was archived. Recovery must restore old.
+                        values = docker("ps", "-q", "--no-trunc", "--filter", "label=" + BOX_LABEL + "=" + old.id).stdout.split()
+                        if len(values) != 1:
+                            os._exit(13)
+                        docker("exec", "--user", "1000:1000", values[0], "touch", "/workspace/candidate-only")
+                    os.kill(os.getpid(), signal.SIGKILL)
+            try:
+                with State.open(self.root) as state, patch("agybox.rebuild.require_daemon_compatible"):
+                    rebuild_box(self.root, state, old.id, self.image, confirmed=True, boundary=boundary)
+            except BaseException:
+                os._exit(11)
+            os._exit(12)
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFSIGNALED(status), f"Rebuild did not reach {step}: {status}")
+        self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
+        # Track exact fixture-owned generations even if recovery asserts.
+        for value in docker("ps", "-aq", "--no-trunc", "--filter", "label=" + BOX_LABEL + "=" + old.id).stdout.split():
+            candidate = replace(old, container=value)
+            if candidate not in self.owned:
+                self.owned.append(candidate)
+        with State.open(self.root) as state, box_locks(self.root / "locks", [old.id]):
+            op = state.connection.execute("SELECT id FROM operations WHERE kind='rebuild'").fetchone()[0]
+            expected = "committed" if committed else "rolled_back"
+            self.assertEqual(recover_rebuild(self.root, state, op), expected)
+            self.assertEqual(recover_rebuild(self.root, state, op), expected)
+        self._check_rebuild(old, op, original, unlock, committed=committed)
+
+    def test_rebuild_crash_after_original_archive(self):
+        self._kill_rebuild("rebuild-original-backed-up", committed=False)
+
+    def test_rebuild_crash_after_candidate_write(self):
+        self._kill_rebuild("rebuild-candidate-running", committed=False)
+
+    def test_rebuild_crash_after_retirement_decision(self):
+        self._kill_rebuild("rebuild-retiring", committed=True)
+
     def test_real_lifecycle_and_isolation(self):
         total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
         require_memory_admission(total, [2*GIB], 2*GIB)
