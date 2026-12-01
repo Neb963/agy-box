@@ -69,6 +69,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends iproute2 wireguard-tools nftables python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 xvfb xauth
       - name: Probe actual Linux primitives
         run: bash tests/probes/runner.sh
+      - name: Probe disposable Fedora VM feasibility (no host acceptance claim)
+        run: sudo python3 tests/probes/fedora_feasibility.py
   p0-public-api:
     needs: static
     runs-on: ubuntu-24.04

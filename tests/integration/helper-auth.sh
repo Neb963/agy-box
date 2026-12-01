@@ -13,16 +13,28 @@ for path in "$root" "$data" "$rule" "$iolog" "$fixture"; do
   [[ ! -e $path && ! -L $path ]] || { echo "Unexpected existing fixture: $path" >&2; exit 1; }
 done
 ! id "$owner" >/dev/null 2>&1
+runner_rule=/etc/sudoers.d/runner
+runner_mode=
+poison=
 cleanup() {
   status=$?
   trap - EXIT ERR
   set +e
+  if [[ -n $runner_mode ]]; then chmod "$runner_mode" "$runner_rule"; fi
+  if [[ -n $poison ]]; then rm -rf -- "$poison"; fi
   rm -f -- "$rule" "$fixture"
   userdel "$owner"
   rm -rf -- "$root" "$data" "$iolog"
   exit "$status"
 }
 trap cleanup EXIT
+# The hosted runner image has shipped this file as 0644. Correct that
+# pre-existing fixture defect only on this disposable VM; do not relax
+# visudo's ownership/mode checks or alter its policy.
+if [[ -f $runner_rule && ! -L $runner_rule && $(stat -c '%u:%g' "$runner_rule") == 0:0 ]]; then
+  runner_mode=$(stat -c '%a' "$runner_rule")
+  chmod 0440 "$runner_rule"
+fi
 useradd --no-create-home --shell /bin/bash "$owner"
 uid=$(id -u "$owner")
 install -d -m 0755 "$root" "$root/releases" "$root/releases/test" "$root/releases/test/agybox"
@@ -46,7 +58,7 @@ sudo -l -U "$owner"
 # Actual logging enabled for the positive control. Never inspect or print raw logs.
 runuser -u "$owner" -- sudo -n /usr/bin/cat "$fixture" | grep -qx synthetic-control
 test -n "$(find "$iolog" -type f -name log.json -print -quit)"
-before=$(find "$iolog" -type f -printf '%P\n' | sort | sha256sum)
+before=$(find "$iolog" -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum)
 # Seed a synthetic output canary via the trusted Python module, not the helper.
 runuser -u "$owner" -- sudo -n "$root/helper" status | python3 -c 'import json,sys; assert json.load(sys.stdin)["ok"]'
 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
@@ -71,7 +83,8 @@ printf 'raise RuntimeError("untrusted import")\n' > "$poison/json.py"
   printf 'synthetic-input-canary\n' | runuser -u "$owner" -- env PYTHONPATH="$poison" PATH="$poison:/usr/bin" sudo -n "$root/helper" list
 ) | python3 -c 'import json,sys; assert json.load(sys.stdin)["result"]["boxes"][0]["name"] == "synthetic-output-canary"'
 rm -rf -- "$poison"
-after=$(find "$iolog" -type f -printf '%P\n' | sort | sha256sum)
+poison=
+after=$(find "$iolog" -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum)
 [[ $before == "$after" ]]
 if runuser -u "$owner" -- sudo -n /usr/bin/id >/dev/null 2>&1; then
   echo "Unexpected unrelated root execution" >&2; exit 1

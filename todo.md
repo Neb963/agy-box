@@ -32,7 +32,7 @@ Earlier failed PTY runs and the root cause are retained in `docs/p0-compatibilit
 ## Next implementation
 
 - [x] P1a initial typed state schema, fixed helper dispatch, nonblocking lifetime/per-box locks, identity validation and isolated owner-authorized launcher.
-- [ ] P1a verification: CI now covers production paths, deterministic boundary tests, and actual sudo owner/lock/I/O policy. Inspect exact-commit Actions run and fix any failures before marking P1a complete; then P1b and P1c.
+- [ ] P1a verification: run [46545765460](https://github.com/Neb963/agy-box/actions/runs/46545765460) at `e4612d5da7a40b43d1647ff5b6cca40cbb88b418`: static job 142295939739 passed all 11 new boundary and 15 P0 tests. Authorization job 142296056346 failed before executing the helper because the disposable runner's existing /etc/sudoers.d/runner mode was rejected by full-tree visudo. Fixture-only mode correction with restoration added; production policy remains strict. Inspect the next exact-commit run, then proceed to P1b and P1c.
 - [ ] Probe disposable Fedora VM feasibility and document evidence. If unavailable, require authorized owner-local host-specific tests; continue portable implementation independently.
 
 The requested path is absent; nearest ancestor is Btrfs. Final mount/rename domain, Docker compatibility, package installation, enforcing SELinux labels and Fedora desktop behavior still require actual verification. No owner-host mutation was performed. Ubuntu CI is generic evidence, not Fedora validation.
