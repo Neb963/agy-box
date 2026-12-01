@@ -148,7 +148,7 @@ class RuntimeIntegration(unittest.TestCase):
             self.assert_package(a)
             # Daemon restart only on the dedicated empty-at-entry VM, after
             # verifying that no unrelated container was introduced.
-            self.assertEqual(set(docker("ps", "-aq").stdout.split()), {a.container, b.container})
+            self.assertEqual(set(docker("ps", "-aq", "--no-trunc").stdout.split()), {a.container, b.container})
             command("/usr/bin/systemctl", "restart", "docker", timeout=90)
             for box in (a, b):
                 start_isolated(self.root, box)
