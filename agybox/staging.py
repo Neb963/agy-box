@@ -38,8 +38,8 @@ def _cancelled(cancel: Callable[[], bool] | None) -> None:
         raise ManagerError("CANCELLED", "Cancelled before destination commit.")
 
 
-def _run_copy(source: str, destination: str, cancel: Callable[[], bool] | None) -> None:
-    argv = [RSYNC, "-rlptog", "--numeric-ids", "--chown=1000:1000",
+def _run_copy(source: str, destination: str, cancel: Callable[[], bool] | None, owner=(UID, GID)) -> None:
+    argv = [RSYNC, "-rlptog", "--numeric-ids", f"--chown={owner[0]}:{owner[1]}",
             "--chmod=u-s,g-s,o-t", "--modify-window=-1", "--no-acls", "--no-xattrs",
             "--no-devices", "--no-specials", "--protect-args", "--info=progress2,name0",
             "--", source, destination]
@@ -103,7 +103,7 @@ def _verify_label_operand(path: str, label: str | None, *, apply: bool) -> None:
 
 
 def verify_stage(root: Root, parts: Parts, expected: str, *, label: str | None = None,
-                 apply_label: bool = False, sync: bool = False) -> Manifest:
+                 apply_label: bool = False, sync: bool = False, owner=(UID, GID)) -> Manifest:
     """Verify all entries and fsync before commit, without following symlinks."""
     actual = scan_tree(root, parts)
     if actual.fingerprint != expected:
@@ -111,7 +111,7 @@ def verify_stage(root: Root, parts: Parts, expected: str, *, label: str | None =
     # Children before directories for durable metadata and directory entries.
     for entry in reversed(actual.entries):
         path = parts + entry.path
-        if (entry.uid, entry.gid) != (UID, GID) or entry.raw_mode != entry.mode:
+        if (entry.uid, entry.gid) != owner or entry.raw_mode != entry.mode:
             raise ManagerError("STAGE_METADATA", "Staged entry has unsafe mode or ownership.")
         with root.parent(path) as (parent, name):
             with root.entry(path) as (_fd, info):
@@ -138,7 +138,7 @@ def verify_stage(root: Root, parts: Parts, expected: str, *, label: str | None =
 
 def copy_stage(source: Root, source_parts: Parts, stage: Root, stage_parts: Parts, *,
                expected: str | None = None, label: str | None = None,
-               cancel: Callable[[], bool] | None = None) -> Manifest:
+               cancel: Callable[[], bool] | None = None, owner=(UID, GID)) -> Manifest:
     """Copy one complete selected root into an absent private stage path."""
     before = scan_tree(source, source_parts)
     if expected is not None and before.fingerprint != expected:
@@ -153,11 +153,11 @@ def copy_stage(source: Root, source_parts: Parts, stage: Root, stage_parts: Part
         source_operand = fd_operand(src_fd, src_name)
         if before.identity.kind == "directory":
             source_operand += "/"
-        _run_copy(source_operand, fd_operand(dst_fd, dst_name), cancel)
+        _run_copy(source_operand, fd_operand(dst_fd, dst_name), cancel, owner)
         os.fsync(dst_fd)
     if scan_tree(source, source_parts).fingerprint != before.fingerprint:
         raise ManagerError("SOURCE_CHANGED", "Source changed during copy; destination was not committed.")
     result = verify_stage(stage, stage_parts, before.fingerprint, label=label,
-                          apply_label=label is not None, sync=True)
+                          apply_label=label is not None, sync=True, owner=owner)
     _cancelled(cancel)
     return result
