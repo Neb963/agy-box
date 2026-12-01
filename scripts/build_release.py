@@ -14,7 +14,7 @@ def build(version, output):
     if not re.fullmatch(r"[0-9a-f]{40}", version):
         raise ValueError("Version must be a full Git commit SHA")
     files = ["install.sh", "install.py", "Dockerfile", ".dockerignore", "README.md",
-             "SPEC.md", "docs/host-baseline.md", "docs/native-login-probe.md",
+             "SPEC.md", "docs/host-baseline.md", "docs/native-login-probe.md", "docs/owner-acceptance.md",
              "bin/agy-box", "bin/agy-box-helper", "bin/agy-box-worker",
              "container/auth_session.py", "container/parser.py", "container/listing.py",
              "container/terminal.py", "container/tmux.conf"]

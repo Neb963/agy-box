@@ -31,7 +31,7 @@ ENV = {"PATH": "/usr/bin:/usr/sbin", "LANG": "C.UTF-8", "LC_ALL": "C", "HOME": "
        "DOCKER_HOST": "unix:///var/run/docker.sock"}
 VERSION = re.compile(r"[0-9a-f]{40}", re.ASCII)
 FILES = {"install.sh", "install.py", "Dockerfile", ".dockerignore", "README.md", "SPEC.md",
-         "docs/host-baseline.md", "docs/native-login-probe.md",
+         "docs/host-baseline.md", "docs/native-login-probe.md", "docs/owner-acceptance.md",
          "bin/agy-box", "bin/agy-box-helper", "bin/agy-box-worker",
          "container/auth_session.py", "container/parser.py", "container/listing.py",
          "container/terminal.py", "container/tmux.conf"}

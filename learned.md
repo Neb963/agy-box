@@ -28,3 +28,6 @@ Record concrete mistakes, blockers and reproducible lessons here as they arise. 
 - UID-dropped non-dumpable workers may deny same-UID subprocess access to /proc/<parent>/fd. Reproduce with PR_SET_DUMPABLE=0; local rsync succeeds using inherited pinned descriptor pairs and /proc/self/fd. Never change dumpability to make transfer work.
 
 - Owner transfer regression persisted with inherited rsync operands on hosted rsync 3.2.8 despite local rsync 3.4.1 success. An established alternate local copy tool (GNU cp) at the owner-only boundary avoids depending on rsync's inaccessible-ancestor handling; verify the same safe metadata/content fingerprint and never broaden host path access. Exact-host behavior must be confirmed by CI, not inferred from a newer local tool.
+
+- A passing synthetic login or GUI primitive test cannot establish the provider's native authorization, actual resume behavior, or clean supported-host installation. Bind release candidates to all applicable exact-commit jobs and package a separate owner acceptance procedure.
+- For native conversation and credential retention, retire a complete protected backup group only when a newer verified group covers the older primary targets. Partial groups remain protected rather than destroying rollback data.

@@ -17,6 +17,11 @@ on:
       - 'install.sh'
       - 'install.py'
       - 'scripts/**'
+      - 'README.md'
+      - 'SPEC.md'
+      - 'docs/host-baseline.md'
+      - 'docs/native-login-probe.md'
+      - 'docs/owner-acceptance.md'
   pull_request:
     paths:
       - '.github/workflows/ci.yml'
@@ -33,6 +38,11 @@ on:
       - 'install.sh'
       - 'install.py'
       - 'scripts/**'
+      - 'README.md'
+      - 'SPEC.md'
+      - 'docs/host-baseline.md'
+      - 'docs/native-login-probe.md'
+      - 'docs/owner-acceptance.md'
   workflow_dispatch:
 permissions:
   contents: read
