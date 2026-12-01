@@ -169,8 +169,9 @@ test "$(findmnt -n -o FSTYPE /var/lib/agy-box)" = btrfs
 test "$(getenforce)" = Enforcing
 # Extract as the synthetic owner, then run the actual trusted installer.
 runuser -u fedora -- mkdir -m 0700 /home/fedora/agy-ci
-runuser -u fedora -- tar -xzf /tmp/agy-candidate.tar.gz -C /home/fedora/agy-ci
-runuser -u fedora -- tar -xzf /tmp/agy-upgrade.tar.gz -C /home/fedora/agy-ci
+runuser -u fedora -- mkdir -m 0700 /home/fedora/agy-ci/initial /home/fedora/agy-ci/upgrade
+runuser -u fedora -- tar -xzf /tmp/agy-candidate.tar.gz -C /home/fedora/agy-ci/initial
+runuser -u fedora -- tar -xzf /tmp/agy-upgrade.tar.gz -C /home/fedora/agy-ci/upgrade
 python3 -u /tmp/agy-fedora-install.py
 test "$(getenforce)" = Enforcing
 echo "PASS: disposable Fedora installer, enforcing SELinux and Btrfs; not owner KDE acceptance"

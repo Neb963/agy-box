@@ -181,7 +181,7 @@ def recent(root):
 def doctor(root, state):
     """No journal payloads, environment variables, raw inspect or command output."""
     from .runtime import _docker_output, inspect_managed, verify_config
-    from .netns import Namespace, IP
+    from .netns import Namespace, IP, verify_current_namespace
     from .locking import box_locks
     from .startup import installed_image
     from .model import OPERATION_KINDS
@@ -225,6 +225,7 @@ def doctor(root, state):
                 ns = state.connection.execute("SELECT operation_id,container,ns_device,ns_inode,phase FROM network_resources WHERE box_id=?", (box.id,)).fetchone()
                 if ns is not None and ns["phase"] in ("pinned", "configured") and ns["container"] == box.container:
                     handle = Namespace(ns["operation_id"], box.id, box.container, ns["ns_device"], ns["ns_inode"])
+                    verify_current_namespace(box, handle)
                     links = json.loads(handle.run([IP, "-j", "link", "show"]))
                     routes = json.loads(handle.run([IP, "-j", "route", "show"]))
                     item["network"] = {"phase": ns["phase"], "interfaces": len(links),

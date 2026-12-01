@@ -167,12 +167,9 @@ def main():
     assert command("/usr/bin/findmnt", "-n", "-o", "FSTYPE", DATA).stdout.strip() == "btrfs"
     assert not BASE.exists()
     assert not Path("/usr/bin/docker").exists(), "Expected a fresh disposable guest"
-    releases = sorted(SOURCES.glob("agy-box-*"))
-    assert len(releases) == 2
-    # Archive names are SHA values; original exact commit is identified by
-    # the SSH transfer filenames, not sort order. Either is valid for fresh
-    # install, but mark the second image distinctly before setup.
-    initial, upgrade = releases
+    initial, = (SOURCES / "initial").glob("agy-box-*")
+    upgrade, = (SOURCES / "upgrade").glob("agy-box-*")
+    assert initial != upgrade and initial.name != upgrade.name
     manifest = json.loads((upgrade / "release.json").read_text())
     recipe = upgrade / "Dockerfile"
     recipe.write_text(recipe.read_text() + '\nLABEL io.agy-box.ci-revision="synthetic-upgrade"\n')

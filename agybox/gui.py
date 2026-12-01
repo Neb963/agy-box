@@ -126,6 +126,9 @@ class TerminalView(Gtk.Box):
                 return
 
     def open(self, session, mode, *, workspace=None, native_id=None):
+        if not self.window.ready:
+            self.window.notice("Complete startup recovery before attaching.")
+            return
         row = self.window.rows.get(self.identifier)
         if not row or row["busy"] or row["docker_state"] != "running":
             self.window.notice("Start this box and wait for operations to settle before attaching.")
@@ -213,6 +216,8 @@ class Window(Gtk.ApplicationWindow):
         self.serial = 0
         self.alive = True
         self.polling = False
+        self.ready = not schedule
+        self.starting = False
         self.terminals = {}
         self.operations = []
         self.inflight = set()
@@ -221,8 +226,12 @@ class Window(Gtk.ApplicationWindow):
         self.connect("destroy", self.closed)
         header = Gtk.HeaderBar(title="agy-box", show_close_button=True)
         self.set_titlebar(header)
-        header.pack_start(button("+ New box", lambda _: self.create()))
-        header.pack_end(button("Settings", lambda _: self.settings()))
+        self.create_control = button("+ New box", lambda _: self.create())
+        header.pack_start(self.create_control)
+        self.settings_control = button("Settings", lambda _: self.settings())
+        header.pack_end(self.settings_control)
+        self.startup_control = button("Retry startup", lambda _: self.startup())
+        header.pack_end(self.startup_control)
         header.pack_end(button("Operations", lambda _: self.operation_window()))
         header.pack_end(button("Backups", lambda _: self.request(lambda: self.transport("backups"), self.backup_window)))
         header.pack_end(button("Diagnostics", lambda _: self.request(lambda: self.transport("doctor"), self.diagnostic_preview)))
@@ -266,8 +275,27 @@ class Window(Gtk.ApplicationWindow):
         self.show_all()
         self.update_selected()
         if schedule:
-            self.request(lambda: self.transport("startup"), lambda r: self.refresh())
+            self.startup()
             GLib.timeout_add_seconds(2, self.refresh)
+
+    def startup(self):
+        if self.starting:
+            return
+        self.starting, self.ready = True, False
+        self.update_selected()
+        self.notice("Checking host and recovering interrupted operations…")
+        def done(result, error):
+            self.starting = False
+            self.ready = error is None
+            if error:
+                self.notice(error.message + " Use Operations to recover, then Retry startup.")
+            elif result.get("pending_operations") or result.get("runtime_reconciliation"):
+                self.notice("Startup checked. Review pending recovery and runtime reconciliation in Operations.")
+            else:
+                self.notice("Host preflight complete.")
+            self.update_selected()
+            self.refresh()
+        self.queue.submit(lambda: self.transport("startup"), done)
 
     def backup_window(self, result):
         d = Gtk.Dialog(title="Retained backups", transient_for=self, modal=True)
@@ -451,6 +479,9 @@ class Window(Gtk.ApplicationWindow):
         self.update_selected()
 
     def update_selected(self):
+        self.create_control.set_sensitive(self.ready)
+        self.settings_control.set_sensitive(self.ready)
+        self.startup_control.set_sensitive(not self.ready and not self.starting)
         row = self.rows.get(self.selected)
         for control in self.controls.values():
             control.set_sensitive(False)
@@ -467,7 +498,7 @@ class Window(Gtk.ApplicationWindow):
         if row.get("error"):
             message += "  ·  " + row["error"]
         self.status.set_text(message)
-        if not row["busy"] and self.selected not in self.inflight:
+        if self.ready and not row["busy"] and self.selected not in self.inflight:
             runtime = row["docker_state"]
             if runtime in ("created", "exited"):
                 for key in ("start", "offline-start", "switch-relay", "rebuild", "delete"):
@@ -482,6 +513,9 @@ class Window(Gtk.ApplicationWindow):
             self.terminals[self.selected].update(row)
 
     def submit(self, command, parameters, *, callback=None):
+        if not self.ready:
+            self.notice("Complete startup recovery before making changes.")
+            return
         identifier = parameters.get("box")
         if identifier is not None and identifier in self.inflight:
             return

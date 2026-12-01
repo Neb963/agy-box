@@ -205,6 +205,7 @@ class FilesView(Gtk.Box):
             d = Gtk.Dialog(title="Workspace backup history", transient_for=self.window, modal=True)
             d.add_button("Close", Gtk.ResponseType.CLOSE)
             d.add_button("Restore…", Gtk.ResponseType.OK)
+            d.add_button("Permanently purge…", Gtk.ResponseType.APPLY)
             model = Gtk.ListStore(str, str, int, str)
             for item in result["backups"]:
                 model.append([visible(item["path"]), item["operation"], item["index"], item["created_utc"]])
@@ -221,7 +222,12 @@ class FilesView(Gtk.Box):
             row = tuple(m[it]) if it else None
             approved = replace.get_active()
             d.destroy()
-            if response == Gtk.ResponseType.OK and row and confirmation(self.window, "Restore selected backup?",
+            if self.left.identifier != identifier:
+                return
+            if response == Gtk.ResponseType.APPLY and row and confirmation(self.window, "Permanently purge selected backup?",
+                    "The retained copy will be irreversibly removed. The current workspace is unchanged."):
+                self.window.submit("purge-backup", {"box": identifier, "backup": row[1], "index": row[2], "confirmed": True})
+            elif response == Gtk.ResponseType.OK and row and confirmation(self.window, "Restore selected backup?",
                     "The current target will be preserved as a backup if replacement is approved. Running box will stop and restart when safe."):
                 self.window.submit("restore", {"box": identifier, "backup": row[1], "index": row[2],
                                               "replace": approved, "confirmed": True, "leave_stopped": False})

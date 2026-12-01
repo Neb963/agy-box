@@ -33,6 +33,7 @@ def main():
         os.fchdir(fd)
     finally:
         os.close(fd)
+    os.environ["PATH"] = "/home/agy/.local/bin:/usr/local/bin:/usr/bin:/bin"
     socket = RUNTIME + ("/recovery-tmux.sock" if mode == "recovery" else "/tmux.sock")
     # No host-controlled path or format string enters tmux. The cwd is
     # inherited from the opened directory, and the command is fixed.
@@ -63,9 +64,9 @@ def main():
         finally:
             os.close(fd)
         # Canonical UUID validated above; no arbitrary shell text.
-        command = "/bin/bash -lc 'exec agy --conversation " + session[4:] + "'"
+        command = "/bin/bash -c 'exec /home/agy/.local/bin/agy --conversation " + session[4:] + "'"
     else:
-        command = "/bin/bash -lc 'exec agy'" if session == "agy" else "/bin/bash -l"
+        command = "/bin/bash -c 'exec /home/agy/.local/bin/agy'" if session == "agy" else "/bin/bash -l"
     os.execv(base[0], [*base, "new-session", "-A", "-s", session, command])
 
 

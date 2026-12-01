@@ -33,13 +33,51 @@ def installed_image():
     return image_id(path.read_text().strip())
 
 
+def _setting(state, key):
+    row = state.connection.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def _readiness(value):
+    from .network_lifecycle import _boot_id
+    return RELEASE.name + ":" + _boot_id() + ":" + value
+
+
 def require_ready(state):
     value = installed_image()
     if value is None:
         return
-    row = state.connection.execute("SELECT value FROM settings WHERE key='image'").fetchone()
-    if row is None or row[0] != value:
-        raise ManagerError("STARTUP_REQUIRED", "Reopen agy-box to complete installed release recovery and preflight.")
+    if _setting(state, "image") != value or _setting(state, "startup-ready") != _readiness(value):
+        raise ManagerError("STARTUP_REQUIRED", "Complete first-launch recovery and preflight before making changes.")
+
+
+def _queue_stale_runtime(root, state):
+    """Use the ordinary durable stop worker; never clean resources by name."""
+    from .network_lifecycle import _boot_id
+    from .runtime import inspect_managed, STOPPED
+    from .supervisor import submit_guarded
+    boot = _boot_id()
+    queued = []
+    for box in state.boxes():
+        if box.container is None:
+            continue
+        try:
+            state.require_box_idle(box.id)
+            status = inspect_managed(box)
+            row = state.connection.execute(
+                "SELECT boot_id FROM network_resources WHERE box_id=?", (box.id,)).fetchone()
+            reserved = any(state.connection.execute(
+                f"SELECT 1 FROM {table} WHERE box_id=?", (box.id,)).fetchone()
+                for table in ("runtime_reservations", "relay_reservations"))
+            offline = _setting(state, "offline:" + box.id)
+            stale = (row is not None and row[0] != boot) or (
+                offline is not None and offline != box.container + ":" + boot)
+            if stale or (status in STOPPED and (row is not None or reserved or offline)):
+                operation = submit_guarded(root, state, {"command": "stop", "parameters": {"box": box.id}})
+                queued.append({"box": box.id, "operation": operation})
+        except ManagerError as error:
+            queued.append({"box": box.id, "code": error.code})
+    return queued
 
 
 def _backup(root, state):
@@ -65,6 +103,8 @@ def _backup(root, state):
 def run(root, state):
     import json
     from .supervisor import reconcile
+    with admission_lock(root / "locks"), state.transaction():
+        state.connection.execute("DELETE FROM settings WHERE key='startup-ready'")
     require_daemon_compatible()
     if not Path("/sys/fs/cgroup/cgroup.controllers").is_file():
         raise ManagerError("RUNTIME_INCOMPATIBLE", "cgroups v2 controllers unavailable.")
@@ -89,13 +129,15 @@ def run(root, state):
         except (ValueError, TypeError, AttributeError):
             raise ManagerError("IMAGE_INVALID", "Installed image identity or label invalid.") from None
     result = reconcile(root, state)
+    result["runtime_reconciliation"] = _queue_stale_runtime(root, state)
     if value is not None:
         with admission_lock(root / "locks"):
-            row = state.connection.execute("SELECT value FROM settings WHERE key='image'").fetchone()
-            if row is None or row[0] != value:
+            if _setting(state, "image") != value or _setting(state, "activated-release") != RELEASE.name:
                 if state.pending_count():
-                    raise ManagerError("RECOVERY_REQUIRED", "Recover pending operations before changing the active image.")
+                    raise ManagerError("RECOVERY_REQUIRED", "Recover pending operations before activating this release, then retry startup.")
                 _backup(root, state)
-                with state.transaction():
-                    state.connection.execute("INSERT INTO settings(key,value) VALUES ('image',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (value,))
+            with state.transaction():
+                for key, setting in (("image", value), ("activated-release", RELEASE.name),
+                                     ("startup-ready", _readiness(value))):
+                    state.connection.execute("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, setting))
     return result
