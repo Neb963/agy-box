@@ -172,7 +172,9 @@ runuser -u fedora -- mkdir -m 0700 /home/fedora/agy-ci
 runuser -u fedora -- mkdir -m 0700 /home/fedora/agy-ci/initial /home/fedora/agy-ci/upgrade
 runuser -u fedora -- tar -xzf /tmp/agy-candidate.tar.gz -C /home/fedora/agy-ci/initial
 rm -- /tmp/agy-candidate.tar.gz
-python3 -u /tmp/agy-fedora-install.py
+# The fixture imports installed release modules for inspection. Do not
+# generate __pycache__ inside the flat, immutable application package.
+python3 -B -u /tmp/agy-fedora-install.py
 test "$(getenforce)" = Enforcing
 echo "PASS: disposable Fedora installer, enforcing SELinux and Btrfs; not owner KDE acceptance"
 GUEST

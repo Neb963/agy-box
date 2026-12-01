@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import socket
 import sqlite3
 import subprocess
@@ -37,13 +38,29 @@ def owner(*args, **kw):
     return command("/usr/sbin/runuser", "-u", OWNER, "--", *args, **kw)
 
 
+def helper_failure(stderr):
+    # Do not print raw sudo, subprocess or application output. Extract
+    # only a bounded structured error code from the installed protocol.
+    for line in stderr[-4096:].splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if (type(value) is dict and value.get("ok") is False
+                and type(value.get("code")) is str
+                and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", value["code"])):
+            return {"ok": False, "code": value["code"]}
+    return {"ok": False, "code": "HELPER_PROTOCOL_FAILURE"}
+
+
 def helper(*args, data=None, check=True):
     result = owner("/usr/bin/sudo", "-n", BASE / "helper", *args,
-                   data=json.dumps(data) if data is not None else None, check=check)
+                   data=json.dumps(data) if data is not None else None, check=False)
     if result.returncode:
+        failure = helper_failure(result.stderr)
         if check:
-            raise AssertionError(result.returncode)
-        return json.loads(result.stderr) if result.stderr.startswith("{") else {"ok": False}
+            raise AssertionError(f"Installed helper {args[0]}: exit={result.returncode}, code={failure['code']}")
+        return failure
     decoded = json.loads(result.stdout)
     assert decoded["ok"] is True
     return decoded["result"]
@@ -68,10 +85,13 @@ def submit(name, p):
             result = command("/usr/bin/systemctl", "show", "agy-box-op-" + op + ".service",
                              "--property=ActiveState", check=False)
             if result.stdout.strip() in ("ActiveState=inactive", "ActiveState=failed", ""):
-                assert status["status"] == "committed", status
+                if status["status"] != "committed":
+                    result = status.get("result") or {}
+                    failure = helper_failure(json.dumps({"ok": False, "code": result.get("code")}))
+                    raise AssertionError(f"Worker {name}: status={status['status']}, code={failure['code']}")
                 return status["result"]
         time.sleep(.25)
-    raise RuntimeError("Worker did not settle")
+    raise RuntimeError("Worker did not settle: " + name)
 
 
 def digest(path):
@@ -153,7 +173,14 @@ def production_terminal(box):
     print("PASS: installed owner sudo/helper/Docker/tmux PTY, Unicode, resize, Ctrl-C, detach and shell state persistence", flush=True)
 
 
+def assert_flat_package():
+    package = (BASE / "active").resolve() / "agybox"
+    assert all(p.is_file() and not p.is_symlink() for p in package.iterdir()), "Fixture modified the installed package"
+
+
 def runtime_test():
+    assert sys.dont_write_bytecode, "Run the Fedora fixture with python3 -B"
+    assert_flat_package()
     sys.path.insert(0, str((BASE / "active").resolve()))
     from agybox.state import State
     from agybox.lifecycle import provision_box
@@ -170,6 +197,9 @@ def runtime_test():
         a = provision_box(DATA, state, "Fedora A", "synthetic-wg-001", image, cpus=1, memory_mib=256)
         b = provision_box(DATA, state, "Fedora B", "synthetic-wg-002", image, cpus=1, memory_mib=256)
         unlock = read_unlock_secret(DATA, a.id)
+    assert_flat_package()
+    assert "schema_version" in helper("status")
+    print("PASS: fixture provisioning left installed package immutable and helper callable", flush=True)
     for box in (a, b):
         result = submit("offline-start", {"box": box.id})
         assert result["authentication"] == "ready", result
@@ -248,10 +278,12 @@ def runtime_test():
     assert docker("exec", "--user", "1000:1000", new.container, "/bin/cat", "/workspace/nested/fixture.txt").stdout == source.read_text()
     submit("stop", {"box": a.id})
     print("PASS: enforcing rebuild, untouched original backup, retained keyring secret", flush=True)
+    assert_flat_package()
     return a.id, b.id, image
 
 
 def main():
+    assert sys.dont_write_bytecode, "Run the Fedora fixture with python3 -B"
     assert os.geteuid() == 0 and socket.gethostname() == "agybox-fedora-ci"
     assert Path("/sys/fs/selinux/enforce").read_text().strip() == "1"
     assert command("/usr/bin/findmnt", "-n", "-o", "FSTYPE", DATA).stdout.strip() == "btrfs"
@@ -289,7 +321,7 @@ def main():
     assert RULE.stat().st_mode & 0o777 == 0o440
     assert "docker" not in command("/usr/bin/id", "-nG", OWNER).stdout.split()
     helper("startup")
-    a, b, image = runtime_test()
+    image = (BASE / "active" / "image.id").read_text().strip()
     descriptor = manifest["image"]
     assert image in (descriptor["id"], descriptor["manifest_id"]), image
     driver_status = dict(json.loads(docker("info", "--format", "{{json .DriverStatus}}").stdout) or [])
@@ -300,6 +332,8 @@ def main():
     assert (BASE / "active" / "image.id").read_text().strip() == image
     assert docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip() == image
     print("PASS: installed exact CI-tested image with native image-store identity", flush=True)
+    a, b, registered_image = runtime_test()
+    assert registered_image == image
     lock = BASE / "upgrade.lock"
     inode = lock.stat().st_ino
     before = state_data()
