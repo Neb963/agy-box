@@ -1,0 +1,88 @@
+"""Stable Linux flock inodes, acquired in lifetime -> box -> admission order."""
+from __future__ import annotations
+
+from contextlib import ExitStack, contextmanager
+import fcntl
+import os
+from pathlib import Path
+import stat
+from typing import Iterator
+
+from .errors import ManagerError
+from .model import box_id
+
+
+def private_dir(path: Path, *, create: bool = False) -> Path:
+    # Callers must provide a trusted parent, never a box-controlled path.
+    if create:
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+    try:
+        info = path.lstat()
+    except OSError:
+        raise ManagerError("UNSAFE_PATH", "Managed directory unavailable.") from None
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ManagerError("UNSAFE_PATH", "Managed directory ownership or mode is invalid.")
+    return path
+
+
+def trusted_parent(path: Path) -> None:
+    """Require every component of an absolute system path to be root-owned."""
+    if not path.is_absolute() or ".." in path.parts:
+        raise ManagerError("UNSAFE_PATH", "Invalid system path.")
+    for component in (*reversed(path.parents), path):
+        try:
+            info = component.lstat()
+        except OSError:
+            raise ManagerError("UNSAFE_PATH", "System directory unavailable.") from None
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ManagerError("UNSAFE_PATH", "Untrusted system directory.")
+
+
+@contextmanager
+def lock_file(path: Path, *, shared: bool = False, lifetime: bool = False) -> Iterator[None]:
+    # Root-only lock parents are validated by callers. A lifetime lock is
+    # preinstalled, root-owned, 0644, and must never be recreated here.
+    flags = os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    flags |= os.O_RDONLY if lifetime else os.O_RDWR | os.O_CREAT
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError:
+        raise ManagerError("UNSAFE_LOCK", "Cannot open managed lock.") from None
+    try:
+        info = os.fstat(fd)
+        expected_uid = 0 if lifetime else os.geteuid()
+        expected_mode = 0o644 if lifetime else 0o600
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid
+                or info.st_gid != (0 if lifetime else os.getegid())
+                or stat.S_IMODE(info.st_mode) != expected_mode or info.st_nlink != 1):
+            raise ManagerError("UNSAFE_LOCK", "Managed lock has invalid ownership or mode.")
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if lifetime:
+                raise ManagerError("UPDATE_BUSY", "Update in progress; retry after activation.") from None
+            raise ManagerError("BOX_BUSY", "Another operation holds the lock; retry.") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def box_locks(directory: Path, ids: list[str]) -> Iterator[None]:
+    private_dir(directory)
+    ordered = sorted(set(box_id(value) for value in ids))
+    with ExitStack() as stack:
+        for value in ordered:
+            stack.enter_context(lock_file(directory / (value + ".lock")))
+        yield
+
+
+@contextmanager
+def admission_lock(directory: Path) -> Iterator[None]:
+    private_dir(directory)
+    with lock_file(directory / "admission.lock"):
+        yield
