@@ -10,3 +10,5 @@
 - Full Fedora installer verification is distinct from earlier successful enforcing guest primitive tests. The full candidate archive must pass all eight automated jobs; owner live acceptance is separate and mandatory. See todo.md and docs/owner-acceptance.md.
 
 - Operator expressly requires a fully featured, fully enabled test candidate; preserve legitimate fail-closed safety interlocks. Do not ask for partial operator testing. Candidate embeds the exact CI-tested Ubuntu image; the owner no longer builds it on Fedora. Full CI and authorized local acceptance remain distinct.
+
+- Explicit offline state is part of the prior runtime mode. Storage/credential restoration must preserve offline isolation rather than silently starting a VPN. Owner-selected AGY version mismatch is a warning, not a copy feature gate.
