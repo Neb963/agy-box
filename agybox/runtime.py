@@ -1,28 +1,36 @@
 """Docker identity resolution; no public arbitrary command interface."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
+from pathlib import Path
+import re
+import stat
 import selectors
 import subprocess
 import time
 
 from .errors import ManagerError
-from .model import Box, container_id
+from .model import Box, box_id, container_id
+from .locking import private_dir
 
 DOCKER = "/usr/bin/docker"
 SAFE_ENV = {"PATH": "/usr/bin:/usr/sbin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
             "HOME": "/", "DOCKER_HOST": "unix:///var/run/docker.sock"}
 MANAGED_LABEL = "io.agy-box.managed"
 BOX_LABEL = "io.agy-box.box-id"
+OPERATION_LABEL = "io.agy-box.operation-id"
+CAPABILITIES = frozenset({"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID",
+                          "SETGID", "SETUID", "KILL", "SETFCAP"})
+STOPPED = frozenset({"created", "exited"})
+GIB = 1024**3
 _LIMIT = 1024 * 1024
 
 
-def _inspect_output(value: str) -> bytes:
-    """Capture bounded output of the fixed inspect operation. Do not log it."""
-    args = [DOCKER, "--host", "unix:///var/run/docker.sock", "inspect", "--type=container",
-            "--format", "{{json .Id}}\n{{json .Config.Labels}}\n{{json .State.Status}}",
-            container_id(value)]
+def _docker_output(arguments: list[str], *, timeout: int = 30) -> bytes:
+    """Internal fixed call sites only; never forward owner or box argv."""
+    args = [DOCKER, "--host", "unix:///var/run/docker.sock", *arguments]
     try:
         process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, cwd="/", env=SAFE_ENV,
@@ -30,7 +38,7 @@ def _inspect_output(value: str) -> bytes:
     except OSError:
         raise ManagerError("RUNTIME_UNAVAILABLE", "Docker is unavailable; check the daemon.") from None
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + timeout
         data = bytearray()
         assert process.stdout is not None
         with selectors.DefaultSelector() as selector:
@@ -38,19 +46,19 @@ def _inspect_output(value: str) -> bytes:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not selector.select(remaining):
-                    raise ManagerError("RUNTIME_TIMEOUT", "Docker inspection timed out; reconcile before retry.")
+                    raise ManagerError("RUNTIME_TIMEOUT", "Docker operation timed out; reconcile before retry.")
                 chunk = os.read(process.stdout.fileno(), 65536)
                 if not chunk:
                     break
                 data.extend(chunk)
                 if len(data) > _LIMIT:
-                    raise ManagerError("RUNTIME_OUTPUT_LIMIT", "Docker inspection exceeded the output limit.")
+                    raise ManagerError("RUNTIME_OUTPUT_LIMIT", "Docker response exceeded the output limit.")
         try:
             code = process.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            raise ManagerError("RUNTIME_TIMEOUT", "Docker inspection timed out; reconcile before retry.") from None
+            raise ManagerError("RUNTIME_TIMEOUT", "Docker operation timed out; reconcile before retry.") from None
         if code:
-            raise ManagerError("RUNTIME_INSPECT_FAILED", "Registered container could not be inspected; reconcile.")
+            raise ManagerError("RUNTIME_COMMAND_FAILED", "Docker operation failed; reconcile before retry.")
         return bytes(data)
     finally:
         if process.poll() is None:
@@ -60,7 +68,13 @@ def _inspect_output(value: str) -> bytes:
             process.stdout.close()
 
 
-def inspect_managed(box: Box) -> str:
+def _inspect_output(value: str) -> bytes:
+    return _docker_output(["inspect", "--type=container", "--format",
+                           "{{json .Id}}\n{{json .Config.Labels}}\n{{json .State.Status}}",
+                           container_id(value)])
+
+
+def inspect_managed(box: Box, *, operation_id: str | None = None) -> str:
     if box.container is None:
         return "unprovisioned"
     raw = _inspect_output(box.container)
@@ -71,6 +85,228 @@ def inspect_managed(box: Box) -> str:
     if (observed != box.container or type(labels) is not dict
             or labels.get(MANAGED_LABEL) != "true" or labels.get(BOX_LABEL) != box.id):
         raise ManagerError("UNMANAGED_RESOURCE", "Registered container identity or labels do not match.")
+    if operation_id is not None and labels.get(OPERATION_LABEL) != box_id(operation_id):
+        raise ManagerError("UNMANAGED_RESOURCE", "Container operation identity does not match.")
     if status not in ("created", "running", "paused", "restarting", "removing", "exited", "dead"):
         raise ManagerError("RUNTIME_INVALID", "Docker returned an unknown runtime state.")
     return status
+
+
+def _json_inspect(box: Box, template: str):
+    if box.container is None:
+        raise ManagerError("BOX_UNPROVISIONED", "Box has no registered container.")
+    try:
+        return json.loads(_docker_output(["inspect", "--type=container", "--format",
+                                          template, container_id(box.container)]))
+    except (ValueError, UnicodeError):
+        raise ManagerError("RUNTIME_INVALID", "Docker returned invalid metadata.") from None
+
+
+def image_id(value: str) -> str:
+    if type(value) is not str or not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
+        raise ManagerError("INVALID_IMAGE", "A verified immutable local image ID is required.")
+    return value
+
+
+def runtime_name(box: Box, operation: str) -> str:
+    return "agy-box-" + box_id(box.id) + "-" + box_id(operation)
+
+
+def _box_directories(root: Path, box: Box) -> tuple[Path, Path]:
+    private_dir(root)
+    parent = private_dir(root / "boxes")
+    directory = private_dir(parent / box_id(box.id))
+    result = (directory / "home", directory / "workspace")
+    for path in result:
+        try:
+            info = path.lstat()
+        except OSError:
+            raise ManagerError("UNSAFE_PATH", "Box data directory is missing.") from None
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 1000 or info.st_gid != 1000
+                or ":" in str(path) or "\n" in str(path)):
+            raise ManagerError("UNSAFE_PATH", "Box mount root has invalid type or ownership.")
+    # No nested host mount (including same-device bind mounts) may enter a
+    # manager-owned data tree. Decode Linux mountinfo's escaped path fields.
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = line.split()
+        if len(fields) < 6:
+            raise ManagerError("UNSAFE_PATH", "Cannot validate mount topology.")
+        mounted = Path(re.sub(r"\\([0-7]{3})",
+                              lambda m: chr(int(m.group(1), 8)), fields[4]))
+        for path in result:
+            if mounted == path or path in mounted.parents:
+                raise ManagerError("UNSAFE_PATH", "Unexpected mount at or below box data root.")
+    return result
+
+
+def _fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def prepare_new_directories(root: Path, box: Box) -> None:
+    """Called only after durable create intent. Never adopt existing paths."""
+    private_dir(root)
+    parent = private_dir(root / "boxes", create=True)
+    directory = parent / box_id(box.id)
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError:
+        raise ManagerError("RECOVERY_REQUIRED", "Box data directory already exists; reconcile.") from None
+    _fsync_dir(parent)
+    for name in ("home", "workspace"):
+        path = directory / name
+        path.mkdir(mode=0o700)
+        os.chown(path, 1000, 1000, follow_symlinks=False)
+        _fsync_dir(path)
+    _fsync_dir(directory)
+    _fsync_dir(root)
+
+
+def create_arguments(root: Path, box: Box, operation: str, image: str) -> list[str]:
+    home, workspace = _box_directories(root, box)
+    args = ["create", "--name", runtime_name(box, operation),
+            "--label", MANAGED_LABEL + "=true",
+            "--label", BOX_LABEL + "=" + box.id,
+            "--label", OPERATION_LABEL + "=" + box_id(operation),
+            "--network", "none", "--init", "--ipc", "private",
+            "--cgroupns", "private", "--restart", "no",
+            "--cap-drop", "ALL", "--user", "1000:1000",
+            "--memory", str(box.memory_mib * 1024**2),
+            "--memory-swap", str(box.memory_mib * 1024**2),
+            "--cpus", str(box.cpus), "--pids-limit", str(box.pids_limit),
+            "--volume", f"{home}:/home/agy:Z",
+            "--volume", f"{workspace}:/workspace:Z",
+            "--no-healthcheck"]
+    for capability in sorted(CAPABILITIES):
+        args += ["--cap-add", capability]
+    return args + [image_id(image)]
+
+
+def verify_config(root: Path, box: Box) -> None:
+    inspect_managed(box)
+    home, workspace = _box_directories(root, box)
+    host = _json_inspect(box, "{{json .HostConfig}}")
+    mounts = _json_inspect(box, "{{json .Mounts}}")
+    config = _json_inspect(box, "{{json .Config}}")
+    try:
+        def caps(values):
+            return {v.removeprefix("CAP_") for v in (values or [])}
+        mount_values = {(m["Type"], m["Source"], m["Destination"], m["RW"]) for m in mounts}
+        expected = {("bind", str(home), "/home/agy", True),
+                    ("bind", str(workspace), "/workspace", True)}
+        valid = (
+            host["NetworkMode"] == "none" and host["Init"] is True
+            and host["Privileged"] is False and host["IpcMode"] == "private"
+            and host["CgroupnsMode"] == "private"
+            and not host.get("PidMode") and not host.get("UTSMode")
+            and not host.get("UsernsMode") and not host.get("Devices")
+            and not host.get("DeviceRequests") and not host.get("SecurityOpt")
+            and not host.get("PortBindings") and not host.get("PublishAllPorts")
+            and not host.get("ReadonlyRootfs")
+            and host["RestartPolicy"]["Name"] == "no"
+            and host["Memory"] == box.memory_mib * 1024**2
+            and host["MemorySwap"] == host["Memory"]
+            and host["NanoCpus"] == box.cpus * 10**9
+            and host["PidsLimit"] == box.pids_limit
+            and caps(host["CapDrop"]) == {"ALL"}
+            and caps(host["CapAdd"]) == CAPABILITIES
+            and set(host["Binds"]) == {f"{home}:/home/agy:Z", f"{workspace}:/workspace:Z"}
+            and len(mounts) == 2 and mount_values == expected
+            and config["User"] == "1000:1000"
+            and not config.get("Entrypoint")
+            and config["Cmd"] == ["/usr/bin/sleep", "infinity"])
+    except (KeyError, TypeError, AttributeError, ValueError):
+        valid = False
+    if not valid:
+        raise ManagerError("RUNTIME_UNSAFE", "Container configuration differs from the isolation baseline.")
+
+
+def create_container(root: Path, box: Box, operation: str, image: str) -> Box:
+    """Create an inert container; caller has already journaled resource intent."""
+    raw = _docker_output(create_arguments(root, box, operation, image))
+    try:
+        value = container_id(raw.decode("ascii").strip())
+    except (UnicodeError, ManagerError):
+        raise ManagerError("RUNTIME_INVALID", "Cannot verify the newly created container ID.") from None
+    created = replace(box, container=value)
+    if inspect_managed(created, operation_id=operation) != "created":
+        raise ManagerError("RUNTIME_UNSAFE", "New container is not stopped.")
+    verify_config(root, created)
+    return created
+
+
+def require_daemon_compatible() -> None:
+    """Production preflight; never alter Docker or SELinux configuration."""
+    try:
+        if Path("/sys/fs/selinux/enforce").read_text().strip() != "1":
+            raise ValueError()
+        raw = _docker_output(["info", "--format",
+                              "{{json .SecurityOptions}}\n{{json .CgroupVersion}}"])
+        options, cgroups = [json.loads(line) for line in raw.splitlines()]
+        names = {item.split(",")[0] for item in options}
+        if (cgroups != "2" or "name=selinux" not in names
+                or "name=seccomp,profile=builtin" not in options
+                or names & {"name=rootless", "name=userns"}):
+            raise ValueError()
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise ManagerError("RUNTIME_INCOMPATIBLE",
+                           "Require rootful cgroups v2 Docker with default seccomp and enforcing SELinux labeling.") from None
+
+
+def verify_unmapped_user_namespace(box: Box) -> None:
+    if inspect_managed(box) != "running":
+        raise ManagerError("RUNTIME_UNSAFE", "Container is not running.")
+    pid = _json_inspect(box, "{{json .State.Pid}}")
+    if type(pid) is not int or pid <= 1:
+        raise ManagerError("RUNTIME_INVALID", "Container PID is invalid.")
+    try:
+        for filename in ("uid_map", "gid_map"):
+            if Path(f"/proc/{pid}/{filename}").read_text().split() != ["0", "0", "4294967295"]:
+                raise ValueError()
+    except (OSError, ValueError):
+        raise ManagerError("RUNTIME_INCOMPATIBLE", "Container user namespace mapping is unsupported.") from None
+    if inspect_managed(box) != "running" or _json_inspect(box, "{{json .State.Pid}}") != pid:
+        raise ManagerError("RUNTIME_CHANGED", "Container identity changed during verification.")
+
+
+def start_isolated(root: Path, box: Box) -> None:
+    """Runtime primitive only; P2/P1c own tunnel/authentication readiness."""
+    verify_config(root, box)
+    status = inspect_managed(box)
+    if status in STOPPED:
+        _docker_output(["start", container_id(box.container)])
+    elif status != "running":
+        raise ManagerError("RUNTIME_STATE", "Container cannot start in its observed state.")
+    verify_unmapped_user_namespace(box)
+
+
+def stop_container(box: Box) -> None:
+    status = inspect_managed(box)
+    if status in STOPPED:
+        return
+    if status != "running":
+        raise ManagerError("RUNTIME_STATE", "Container cannot stop in its observed state; reconcile.")
+    _docker_output(["stop", "--time", "30", container_id(box.container)], timeout=45)
+    if inspect_managed(box) not in STOPPED:
+        raise ManagerError("RECOVERY_REQUIRED", "Container termination could not be verified.")
+
+
+def remove_stopped_container(box: Box) -> None:
+    if inspect_managed(box) not in STOPPED:
+        raise ManagerError("RUNTIME_STATE", "Stop and verify the registered container before removal.")
+    _docker_output(["rm", container_id(box.container)])
+
+
+def require_memory_admission(total_bytes: int, active_limits: list[int], candidate: int) -> None:
+    """Admission arithmetic; caller serializes active and pending reservations."""
+    if (type(total_bytes) is not int or total_bytes <= 0
+            or type(candidate) is not int or candidate <= 0
+            or any(type(value) is not int or value <= 0 for value in active_limits)):
+        raise ManagerError("INVALID_ARGUMENT", "Invalid memory admission inputs.")
+    reserve = max(2 * GIB, (total_bytes + 3) // 4)
+    if sum(active_limits) + candidate > total_bytes - reserve:
+        raise ManagerError("MEMORY_ADMISSION", "Insufficient RAM after host reserve; lower box memory limits.")
