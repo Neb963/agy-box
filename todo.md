@@ -1,6 +1,6 @@
 # Current handoff
 
-Current phase: **P0d blocked on owner host confirmation (G1, issue #1)**. Independent P0a-P0c work is verified. The product is not implemented or released; P1-P11 remain pending.
+Current phase: **P0d host evidence received; blocked on explicit approval of Fedora-specific normative amendment (G1, issue #1)**. Independent P0a-P0c work is verified. The product is not implemented or released; P1-P11 remain pending.
 
 ## Completed and verified
 
@@ -10,6 +10,7 @@ Current phase: **P0d blocked on owner host confirmation (G1, issue #1)**. Indepe
 - [x] P0c native default-collection keyring creation, independent secrets, stop/start persistence, non-destructive wrong-secret rejection and missing-secret preflight rejection.
 - [x] P0c real sudo/Docker/tmux PTY: Unicode I/O, resize, Ctrl-C, keyboard detach, reattach to the same peer, clean exit. Corrected synthetic rapid-key input rather than weakening tmux behavior.
 - [x] Read-only owner-host report with tests and documented limits; owner-local native-login acceptance procedure. Live account tests remain unexecuted.
+- [x] Owner supplied actual Fedora 43 KDE/x86-64/SELinux Enforcing report; confirmed intended host and `/var/lib/agy-box` path. Evidence and bounded host-specific proposal recorded in `docs/host-baseline.md`.
 
 ## Exact verification
 
@@ -29,18 +30,13 @@ Earlier failed PTY runs and the root cause are retained in `docs/p0-compatibilit
 
 ## Mandatory blocker and next action
 
-- [ ] Owner supplies the report from the actual intended Linux host and confirms OS/version, architecture, MAC configuration and planned storage filesystem in https://github.com/Neb963/agy-box/issues/1.
-- [ ] Reconcile that evidence with SPEC.md, record one explicitly confirmed baseline and obtain approval for any normative change. Only then resolve G1 and execute P1a from PLAN.md.
+- [x] Obtain the owner report and confirmation; see [recorded evidence](docs/host-baseline.md) and [issue #1](https://github.com/Neb963/agy-box/issues/1).
+- [ ] Obtain explicit approval of the Fedora-specific normative amendment described in `docs/host-baseline.md`. Do not interpret confirmation of the machine/path as separate approval of changes to the approved contract.
+- [ ] Apply the approved host changes consistently in SPEC.md, PLAN.md, ci-guidelines.md and related documentation. Record approval and resolve G1/issue #1. Then execute P1a from PLAN.md.
 
-Read-only collection command, from the repository checkout on the intended host:
+The requested path is absent; its current nearest ancestor is Btrfs. No rename domain, final mount, Docker configuration, host package installation or desktop behavior has been verified. Keep SELinux enforcing; no owner-host mutation was performed. AppArmor state is not visible and is not assumed disabled. The prior Ubuntu CI run is unchanged generic evidence, not Fedora validation.
 
-```sh
-python3 tests/probes/host_report.py --storage-path /var/lib/agy-box
-```
-
-Use the actual planned path when different. See `docs/host-baseline.md`. Unknown security modes are not disabled modes; a nearest-existing-ancestor filesystem is not proof of a future separate mount or transaction rename domain. Hosted Ubuntu and sandbox metadata cannot resolve G1. No active PR or pre-existing issue supplied owner evidence during this resume. Issue #1 now carries the explicit request.
-
-No independent unfinished P0 implementation work remains. Do not invent host facts, start production scaffolding under another label, or bypass G1 to satisfy an autonomous-continuation request.
+No further independent P0 implementation work remains pending the normative approval. Do not invent host facts or start production scaffolding under another label.
 
 ## Deferred live acceptance, not current implementation blockers
 
