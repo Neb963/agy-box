@@ -71,7 +71,10 @@ def helper(*args, data=None, check=True):
 
 def install(source, *args, check=True):
     print("Installer fixture:", source.name, *args, flush=True)
-    return command(source / "install.sh", "--owner", OWNER, *args, check=check, timeout=2100)
+    started = time.monotonic()
+    result = command(source / "install.sh", "--owner", OWNER, *args, check=check, timeout=2100)
+    print(f"Installer checkpoint: exit={result.returncode}; elapsed_ms={int((time.monotonic()-started)*1000)}", flush=True)
+    return result
 
 
 def docker(*args, **kw):
@@ -79,10 +82,16 @@ def docker(*args, **kw):
 
 
 def submit(name, p):
+    started = time.monotonic()
     op = helper("submit", data={"command": name, "parameters": p})["operation"]
+    print(f"Worker submitted: {name}; operation={op}", flush=True)
+    last = None
     until = time.monotonic() + 180
     while time.monotonic() < until:
         status = helper("operation-status", op)
+        if status["status"] != last:
+            last = status["status"]
+            print(f"Worker checkpoint: {name}; status={last}; elapsed_ms={int((time.monotonic()-started)*1000)}", flush=True)
         if status["status"] in ("committed", "failed", "rolled_back", "recovery_required"):
             # A terminal database status can precede process termination.
             result = command("/usr/bin/systemctl", "show", "agy-box-op-" + op + ".service",
@@ -91,10 +100,16 @@ def submit(name, p):
                 if status["status"] != "committed":
                     result = status.get("result") or {}
                     failure = helper_failure(json.dumps({"ok": False, "code": result.get("code")}))
+                    observed = command("/usr/bin/systemctl", "show", "agy-box-op-" + op + ".service",
+                                       "--property=ActiveState,SubState,Result,ExecMainStatus", check=False, timeout=5)
+                    print("Worker unit diagnostic:", repr(observed.stdout[:512]), flush=True)
                     raise AssertionError(f"Worker {name}: status={status['status']}, code={failure['code']}")
                 return status["result"]
         time.sleep(.25)
-    raise RuntimeError("Worker did not settle: " + name)
+    observed = command("/usr/bin/systemctl", "show", "agy-box-op-" + op + ".service",
+                       "--property=ActiveState,SubState,Result,ExecMainStatus", check=False, timeout=5)
+    print("Worker timeout diagnostic:", repr(observed.stdout[:512]), flush=True)
+    raise RuntimeError(f"Worker did not settle: {name}; operation={op}; last_status={last}")
 
 
 def digest(path):
@@ -237,14 +252,21 @@ def state_data():
         return conn.execute("SELECT id,container,name,relay FROM boxes ORDER BY id").fetchall()
 
 
-def wait_tmux(terminal, tmux, arguments, expected, *, description, timeout):
-    # Emulated Fedora must perform the real sudo/helper security checks
-    # before attaching. Drain PTY output and bound both the individual
-    # Docker observation and the overall wait; do not hammer the daemon.
+def wait_tmux(terminal, tmux, arguments, expected, *, description, timeout, marker=None):
+    # A registered tmux client is not necessarily accepting raw input yet.
+    # Require a fresh redraw marker when attaching, not just a key table.
     last = "not attempted"
+    started = time.monotonic()
 
     def probe(remaining):
         nonlocal last
+        if marker is not None:
+            if not terminal.input_ready():
+                last = "outer PTY not raw"
+                return False
+            if marker not in terminal.buffer:
+                last = "redraw marker absent"
+                return False
         try:
             result = docker(*tmux, *arguments, check=False, timeout=min(10, remaining))
         except subprocess.TimeoutExpired:
@@ -257,6 +279,87 @@ def wait_tmux(terminal, tmux, arguments, expected, *, description, timeout):
         terminal.wait_until(probe, description=description, timeout=timeout)
     except AssertionError as error:
         raise AssertionError(f"{error}; last tmux probe: {last}") from None
+    print(f"PTY checkpoint: {description}; elapsed_ms={int((time.monotonic()-started)*1000)}", flush=True)
+
+
+def foreground_state(output, shell_pid):
+    """Classify the actual controlling TTY's foreground process group.
+
+    Only process metadata from the synthetic container, never argv/env.
+    """
+    rows = []
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) != 6:
+            continue
+        try:
+            pid, ppid, pgid, tpgid = map(int, fields[:4])
+        except ValueError:
+            continue
+        rows.append((pid, ppid, pgid, tpgid, fields[4], fields[5]))
+    shells = [row for row in rows if row[0] == shell_pid and row[5] == "bash" and not row[4].startswith("Z")]
+    if len(shells) != 1:
+        return "shell-missing"
+    _, _, group, foreground, _, _ = shells[0]
+    if foreground <= 0 or group <= 0:
+        return "no-controlling-tty"
+    sleeps = [row for row in rows if row[1] == shell_pid and row[5] == "sleep" and not row[4].startswith("Z")]
+    if foreground == group and not sleeps:
+        return "shell"
+    if foreground != group and any(row[2] == row[3] == foreground for row in sleeps):
+        return "sleep"
+    return "other-foreground"
+
+
+def wait_foreground(terminal, box, shell_pid, expected, *, description, timeout=60):
+    last = "not attempted"
+    started = time.monotonic()
+
+    def probe(remaining):
+        nonlocal last
+        try:
+            result = docker("exec", "--user", "1000:1000", box.container,
+                            "/usr/bin/ps", "-eo", "pid=,ppid=,pgid=,tpgid=,stat=,comm=",
+                            check=False, timeout=min(10, remaining))
+        except subprocess.TimeoutExpired:
+            last = "probe timeout"
+            return False
+        last = foreground_state(result.stdout, shell_pid) if result.returncode == 0 else f"probe exit={result.returncode}"
+        return last == expected
+
+    try:
+        terminal.wait_until(probe, description=description, timeout=timeout)
+    except AssertionError as error:
+        raise AssertionError(f"{error}; foreground={last}; shell_pid={shell_pid}") from None
+    print(f"PTY checkpoint: {description}; foreground={last}; shell_pid={shell_pid}; elapsed_ms={int((time.monotonic()-started)*1000)}", flush=True)
+
+
+def terminal_debug(terminal, tmux, box, stage, shell_pid):
+    # Only called inside the disposable synthetic guest. Keep output bounded;
+    # no environment, command arguments, credential files or raw Docker inspect.
+    terminal.drain_tail()
+    print("PTY failure:", json.dumps({"stage": stage, "shell_pid": shell_pid,
+          "exit": terminal.poll(), "eof": terminal.eof, "input_flags": terminal.input_flags(),
+          "buffer_bytes": len(terminal.buffer)}), flush=True)
+    print("Synthetic PTY tail:", repr(terminal.buffer[-1536:]), flush=True)
+    for name, args in (
+        ("container", ("inspect", "--format", "{{.State.Status}} {{.State.Pid}}", box.container)),
+        ("clients", (*tmux, "list-clients", "-F", "#{client_pid} #{client_key_table} #{client_session}")),
+        ("pane", (*tmux, "display-message", "-p", "-t", "shell:0.0", "#{pane_pid} #{pane_current_command} #{session_attached}")),
+    ):
+        try:
+            result = docker(*args, check=False, timeout=5)
+            print(f"PTY diagnostic {name}: exit={result.returncode}, output={result.stdout[:256]!r}", flush=True)
+        except (OSError, subprocess.TimeoutExpired):
+            print(f"PTY diagnostic {name}: unavailable", flush=True)
+    if shell_pid is not None:
+        try:
+            result = docker("exec", "--user", "1000:1000", box.container,
+                            "/usr/bin/ps", "-eo", "pid=,ppid=,pgid=,tpgid=,stat=,comm=", check=False, timeout=5)
+            state = foreground_state(result.stdout, shell_pid) if result.returncode == 0 else "unavailable"
+            print(f"PTY diagnostic foreground: {state}", flush=True)
+        except (OSError, subprocess.TimeoutExpired):
+            print("PTY diagnostic foreground: unavailable", flush=True)
 
 
 def production_terminal(box):
@@ -265,47 +368,81 @@ def production_terminal(box):
             str(BASE / "helper"), "terminal", box.id, "shell", "", "offline"]
     tmux = ["exec", "--user", "1000:1000", box.container, "/usr/bin/tmux",
             "-S", "/run/agy-box/tmux.sock"]
+    print("PTY versions: Docker " + docker("version", "--format", "{{.Server.Version}}").stdout.strip()
+          + "; " + docker(*tmux, "-V").stdout.strip(), flush=True)
+    prompt = b"[agy-ci-ready] "
+    shell_pid = None
+    stage = "first attachment"
     terminal = Terminal(argv)
-    def wait_ready():
-        wait_tmux(terminal, tmux, ("list-clients", "-F", "#{client_key_table}"), {"root"},
-                  description="production tmux attachment", timeout=120)
+
+    def wait_ready(marker):
+        wait_tmux(terminal, tmux, ("list-clients", "-t", "shell", "-F", "#{client_key_table}"), {"root"},
+                  description=stage, timeout=120, marker=marker)
+
     try:
-        wait_ready()
-        # Split expected output markers so an echoed command is not evidence.
-        terminal.send("export AGYBOX_PTY_TEST=persisted; printf '[%s:%s]\\n' marker 'snowman=☃'\n".encode("utf-8"))
-        terminal.expect("[marker:snowman=☃]".encode("utf-8"))
+        # The initial prompt comes from the clean image's ordinary login shell.
+        wait_ready(b"/workspace$ ")
+        stage = "shell identity and Unicode"
+        # Split every expected marker so echoed input cannot satisfy it.
+        terminal.send(("export AGYBOX_PTY_TEST=persisted; unset PROMPT_COMMAND; PS1='[agy-ci-''ready] '; "
+                       "printf '[%s:%s]\\n' agy-ci-shell \"$$\"; printf '[%s:%s]\\n' marker 'snowman=\u2603'\n").encode("utf-8"))
+        terminal.expect(b"[marker:snowman=\xe2\x98\x83]")
+        terminal.expect(prompt)
+        pids = set(re.findall(rb"\[agy-ci-shell:([1-9][0-9]{0,9})\]", terminal.buffer))
+        assert len(pids) == 1, "Could not verify one interactive shell PID"
+        shell_pid = int(pids.pop())
+        wait_foreground(terminal, box, shell_pid, "shell", description=stage)
+        stage = "resize"
         terminal.resize(37, 111)
-        wait_tmux(terminal, tmux, ("display-message", "-p", "-t", "shell", "#{window_height} #{window_width}"),
-                  {"36 111", "37 111"}, description="production tmux resize", timeout=60)
-        terminal.send(b"printf '[%s]\\n' sleeping; sleep 120; printf '[%s]\\n' unwanted\n")
-        terminal.expect(b"[sleeping]")
+        wait_tmux(terminal, tmux, ("display-message", "-p", "-t", "shell:0.0", "#{window_height} #{window_width}"),
+                  {"36 111", "37 111"}, description=stage, timeout=60)
+        stage = "foreground sleep"
+        # No printed readiness marker before sleep has actually become the
+        # foreground job. Do not queue commands into an interrupting shell.
+        terminal.send(b"sleep 300 && printf '[%s]\\n' unwanted\n")
+        wait_foreground(terminal, box, shell_pid, "sleep", description=stage)
+        stage = "SIGINT return to shell"
         terminal.send(b"\x03")
-        terminal.send(b"printf '[%s]\\n' interrupted\n")
-        terminal.expect(b"[interrupted]")
+        wait_foreground(terminal, box, shell_pid, "shell", description=stage)
+        terminal.expect(prompt)
         assert b"[unwanted]" not in terminal.buffer
+        stage = "verify SIGINT exit status"
+        terminal.send(b"printf '[%s:%s]\\n' agy-ci-interrupted \"$?\"\n")
+        terminal.expect(b"[agy-ci-interrupted:130]")
+        terminal.expect(prompt)
+        assert b"[unwanted]" not in terminal.buffer
+        wait_foreground(terminal, box, shell_pid, "shell", description=stage)
         assert docker(*tmux, "show-options", "-gv", "set-clipboard").stdout.strip() == "off"
         assert docker(*tmux, "show-options", "-gv", "allow-passthrough").stdout.strip() == "off"
-        time.sleep(.1)
+        stage = "detach"
         terminal.send(b"\x02")
-        wait_tmux(terminal, tmux, ("list-clients", "-F", "#{client_key_table}"), {"prefix"},
-                  description="production tmux prefix", timeout=60)
+        wait_tmux(terminal, tmux, ("list-clients", "-t", "shell", "-F", "#{client_key_table}"), {"prefix"},
+                  description="tmux prefix", timeout=60)
         terminal.send(b"d")
         terminal.finish()
+        print("PTY checkpoint: detach; exit=0", flush=True)
     except Exception:
-        print("Synthetic production terminal tail:", repr(terminal.buffer[-1024:]), flush=True)
+        terminal_debug(terminal, tmux, box, stage, shell_pid)
         raise
     finally:
         terminal.close()
     docker(*tmux, "has-session", "-t", "shell")
     terminal = Terminal(argv)
     try:
-        wait_ready()
-        terminal.send(b"printf '[%s]\\n' \"$AGYBOX_PTY_TEST\"\n")
-        terminal.expect(b"[persisted]")
+        stage = "reattachment redraw"
+        wait_ready(prompt)
+        wait_foreground(terminal, box, shell_pid, "shell", description=stage)
+        stage = "same shell persistence"
+        terminal.send(b"printf '[%s:%s:%s]\\n' agy-ci-retained \"$$\" \"$AGYBOX_PTY_TEST\"\n")
+        terminal.expect(f"[agy-ci-retained:{shell_pid}:persisted]".encode("ascii"))
+        terminal.expect(prompt)
+        wait_foreground(terminal, box, shell_pid, "shell", description=stage)
+        stage = "exit retained shell"
         terminal.send(b"exit\n")
         terminal.finish()
+        print("PTY checkpoint: retained shell exited normally", flush=True)
     except Exception:
-        print("Synthetic production reattachment tail:", repr(terminal.buffer[-1024:]), flush=True)
+        terminal_debug(terminal, tmux, box, stage, shell_pid)
         raise
     finally:
         terminal.close()
@@ -459,7 +596,11 @@ def main():
     a, b, runtime_image = runtime_test()
     assert runtime_image == image
     print("Preparing guest-only distinct-image upgrade fixture", flush=True)
+    started = time.monotonic()
     upgraded = make_upgrade_fixture(initial, upgrade, version)
+    print("Upgrade fixture checkpoint:", json.dumps({"config": upgraded["image"]["id"],
+          "manifest": upgraded["image"]["manifest_id"], "bytes": upgraded["image"]["size"],
+          "elapsed_ms": int((time.monotonic()-started)*1000)}), flush=True)
     for candidate_id in (upgraded["image"]["id"], upgraded["image"]["manifest_id"]):
         assert docker("image", "inspect", candidate_id, check=False).returncode != 0
     lock = BASE / "upgrade.lock"

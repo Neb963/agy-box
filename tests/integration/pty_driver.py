@@ -31,6 +31,18 @@ class Terminal:
         self.buffer = b""
         os.write(self.fd, value)
 
+    def input_flags(self):
+        try:
+            flags = termios.tcgetattr(self.fd)[3]
+        except (OSError, termios.error):
+            return None
+        return {"echo": bool(flags & termios.ECHO), "canonical": bool(flags & termios.ICANON),
+                "signals": bool(flags & termios.ISIG)}
+
+    def input_ready(self):
+        flags = self.input_flags()
+        return flags == {"echo": False, "canonical": False, "signals": False}
+
     def pump(self, timeout=0.1):
         """Drain bounded output even before the terminal client attaches."""
         if self.eof:
