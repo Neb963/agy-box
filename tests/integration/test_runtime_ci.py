@@ -1,5 +1,6 @@
 """Actual Docker/cgroup/UID lifecycle fixture on a disposable Ubuntu VM."""
 from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from agybox.auth import ADDRESS, ensure_authentication, read_unlock_secret, secret_path
 from agybox.errors import ManagerError
+from agybox.locking import box_locks
 from agybox.lifecycle import provision_box
 from agybox.model import new_id
 from agybox.runtime import (BOX_LABEL, MANAGED_LABEL, CAPABILITIES, GIB,
@@ -18,13 +21,13 @@ from agybox.runtime import (BOX_LABEL, MANAGED_LABEL, CAPABILITIES, GIB,
 from agybox.state import State
 
 
-def command(*args, check=True, timeout=60):
-    return subprocess.run(args, check=check, capture_output=True, text=True, timeout=timeout)
+def command(*args, check=True, timeout=60, data=None):
+    return subprocess.run(args, check=check, capture_output=True, text=True, timeout=timeout, input=data)
 
 
-def docker(*args, check=True, timeout=60):
+def docker(*args, check=True, timeout=60, data=None):
     return command("/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
-                   *args, check=check, timeout=timeout)
+                   *args, check=check, timeout=timeout, data=data)
 
 
 class RuntimeIntegration(unittest.TestCase):
@@ -173,6 +176,76 @@ class RuntimeIntegration(unittest.TestCase):
             self.assertEqual(inspect_managed(b), "running")
             self.exec(b, "test", "-f", "/workspace/b-workspace")
             print("PASS: real Docker image, exact isolation settings, sudo/apt, actual cgroups, distinct data, restart persistence and replacement generation")
+
+    def auth_ready(self, box):
+        with box_locks(self.root / "locks", [box.id]):
+            return ensure_authentication(self.root, box)
+
+    def keyring_digests(self, box):
+        directory = self.root / "boxes" / box.id / "home/.local/share/keyrings"
+        return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.iterdir()}
+
+    def test_native_keyring_boot_reuse_and_failure(self):
+        with State.open(self.root) as state:
+            box = self.provision(state, "Authentication fixture", "se-sto-wg-001")
+            other = self.provision(state, "Other box", "se-sto-wg-002")
+            unlock = read_unlock_secret(self.root, box.id)
+            self.assertTrue(unlock != read_unlock_secret(self.root, other.id))
+            self.assertTrue(unlock not in (self.root / "state.sqlite").read_bytes())
+            start_isolated(self.root, box)
+            self.assertEqual(self.auth_ready(box), ADDRESS)
+            marker = self.exec(box, "cat", "/run/agy-box/session.json").stdout
+            self.assertEqual(self.auth_ready(box), ADDRESS)
+            self.assertEqual(self.exec(box, "cat", "/run/agy-box/session.json").stdout, marker)
+            self.exec(box, "test", "!", "-e", "/var/lib/agy-box/secrets", root=True)
+            self.assertEqual(self.exec(box, "stat", "-c", "%u:%g %a", "/run/agy-box").stdout.strip(),
+                             "1000:1000 700")
+            def secret_tool(*args, data=None):
+                return docker("exec", "-i", "--user", "1000:1000",
+                              "-e", "DBUS_SESSION_BUS_ADDRESS=" + ADDRESS,
+                              "-e", "XDG_RUNTIME_DIR=/run/agy-box",
+                              box.container, "/usr/bin/secret-tool", *args, data=data)
+            secret_tool("store", "--label=synthetic-ci", "agybox-ci", "canary",
+                        data="synthetic-keyring-canary")
+            for _ in range(2):
+                self.assertTrue(secret_tool("lookup", "agybox-ci", "canary").stdout.strip()
+                                == "synthetic-keyring-canary")
+            stop_container(box)
+            before = self.keyring_digests(box)
+            self.assertTrue(bool(before))
+            start_isolated(self.root, box)
+            self.assertEqual(self.auth_ready(box), ADDRESS)
+            self.assertTrue(secret_tool("lookup", "agybox-ci", "canary").stdout.strip()
+                            == "synthetic-keyring-canary")
+            # Fresh boot with wrong secret must not replace the old collection.
+            stop_container(box)
+            before = self.keyring_digests(box)
+            path = secret_path(self.root, box.id)
+            wrong = b"0" * 64 if unlock != b"0" * 64 else b"1" * 64
+            path.write_bytes(wrong)
+            start_isolated(self.root, box)
+            with self.assertRaises(ManagerError) as cm:
+                self.auth_ready(box)
+            self.assertEqual(cm.exception.code, "AUTH_UNAVAILABLE")
+            stop_container(box)
+            self.assertEqual(self.keyring_digests(box), before)
+            # Missing secret is rejected before native initialization.
+            saved = path.with_name(path.name + ".fixture-saved")
+            path.rename(saved)
+            start_isolated(self.root, box)
+            with self.assertRaises(ManagerError) as cm:
+                self.auth_ready(box)
+            self.assertEqual(cm.exception.code, "AUTH_SECRET_MISSING")
+            self.assertFalse(path.exists())
+            stop_container(box)
+            self.assertEqual(self.keyring_digests(box), before)
+            saved.rename(path)
+            path.write_bytes(unlock)
+            start_isolated(self.root, box)
+            self.assertEqual(self.auth_ready(box), ADDRESS)
+            self.assertTrue(secret_tool("lookup", "agybox-ci", "canary").stdout.strip()
+                            == "synthetic-keyring-canary")
+            print("PASS: real production private keyring, reused native services, separate attachment processes, restart persistence and non-destructive wrong/missing-secret rejection")
 
     def test_failed_create_retains_intent_and_private_paths(self):
         with State.open(self.root) as state:
