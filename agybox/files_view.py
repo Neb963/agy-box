@@ -67,10 +67,11 @@ class Pane(Gtk.Box):
         self.names.clear()
         self.loaded = False
         self.where.set_text("/workspace" + ("/" + visible(path) if path else ""))
-        if identifier is None:
+        if identifier is None or self.window.views.get_visible_child_name() != "files":
             return
         def done(result):
-            if token != self.serial or result["box"] != self.identifier or result["path"] != self.path:
+            if (self.window.views.get_visible_child_name() != "files" or token != self.serial
+                    or result["box"] != self.identifier or result["path"] != self.path):
                 return
             for item in result["entries"]:
                 name = item["name"]
@@ -81,7 +82,7 @@ class Pane(Gtk.Box):
                 self.model.append([visible(name), item["kind"], str(item["size"]), key])
             self.loaded = True
         def failed(error):
-            if token == self.serial:
+            if token == self.serial and self.window.views.get_visible_child_name() == "files":
                 self.window.notice(error.message)
         self.window.request(lambda: self.window.transport("browse", data={"box": identifier, "path": path}), done, error=failed)
 

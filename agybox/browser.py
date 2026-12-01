@@ -6,7 +6,7 @@ import os
 import re
 
 from .errors import ManagerError
-from .locking import box_locks
+from .locking import idle_box_lock
 from .model import box_id
 from .runtime import STOPPED, _docker_output, inspect_managed
 from .storage import Identity, box_parent, relative_path
@@ -78,15 +78,13 @@ def _entries(data, box, area, parts):
 
 def files(data, state, identifier, path):
     parts = relative_path(path, allow_root=True)
-    with box_locks(data / "locks", [box_id(identifier)]):
-        state.require_box_idle(identifier)
+    with idle_box_lock(data / "locks", state, box_id(identifier)):
         return {"box": identifier, "path": path, "entries": _entries(data, state.get_box(identifier), "workspace", parts)}
 
 
 def conversations(data, state, identifier):
     from .agy_install import cached_version
-    with box_locks(data / "locks", [box_id(identifier)]):
-        state.require_box_idle(identifier)
+    with idle_box_lock(data / "locks", state, box_id(identifier)):
         box = state.get_box(identifier)
         brains = {e["name"] for e in _entries(data, box, "brain", ())
                   if e["kind"] == "directory" and CONVERSATION.fullmatch(e["name"])}

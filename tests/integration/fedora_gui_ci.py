@@ -74,6 +74,8 @@ def main(a, b):
                     else:
                         raise AssertionError('Installed launcher did not hold lifetime lock')
                 view = select(window, a)
+                assert not window.files.left.loaded and not window.files.right.loaded
+                assert not window.conversations.loaded, 'Hidden metadata view loaded during terminal startup'
                 assert view.offline.get_sensitive()
                 view.offline.clicked()
                 assert KEY in view.sessions
@@ -98,6 +100,22 @@ def main(a, b):
                 assert other is not window.terminals[a] and not other.sessions
                 assert window.terminals[a].sessions[KEY] == (term, True)
                 assert select(window, a).sessions[KEY] == (term, True)
+                window.views.set_visible_child_name('files')
+                advance('visible workspace panes')
+            elif stage == 'visible workspace panes':
+                left, right = window.files.left, window.files.right
+                if not left.loaded or not right.loaded:
+                    return GLib.SOURCE_CONTINUE
+                assert (left.identifier, right.identifier) == (a, b)
+                assert 'agy-ci-vte' in left.names.values() and 'agy-ci-vte' not in right.names.values()
+                window.views.set_visible_child_name('conversations')
+                advance('visible conversations')
+            elif stage == 'visible conversations':
+                if not window.conversations.loaded:
+                    return GLib.SOURCE_CONTINUE
+                assert window.conversations.identifier == a
+                window.views.set_visible_child_name('terminal')
+                assert window.terminals[a].sessions[KEY] == (term, True)
                 term.feed_child(b'exit\n')
                 advance('VTE child exit')
             elif stage == 'VTE child exit':
@@ -132,7 +150,7 @@ def main(a, b):
         GLib.timeout_add(200, tick)
         result = launch()
     assert result == 0 and complete and failure is None, (result, stage, failure)
-    print('PASS: installed desktop entry, stable launcher, real GTK selection, owner helper and VTE command', flush=True)
+    print('PASS: installed desktop entry, stable launcher, real GTK selection, owner helper, VTE command and lazy file/conversation views', flush=True)
 
 
 if __name__ == '__main__':

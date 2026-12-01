@@ -123,7 +123,9 @@ class State:
         locks = private_dir(root / "locks", create=True)
         connection = None
         try:
-            with admission_lock(locks):
+            # Concurrent helper requests only need a short schema-open lock.
+            # Keep actual mutation/admission operations nonblocking.
+            with admission_lock(locks, wait=5.0):
                 _verify_database_files(root)
                 # sqlite3 otherwise creates a database with the caller's
                 # umask. Guarantee private mode before SQLite ever opens it.

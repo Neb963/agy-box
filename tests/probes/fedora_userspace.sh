@@ -27,7 +27,7 @@ printf 'Fedora userspace commit=%s base=%s\n' "$GITHUB_SHA" "$base"
 docker build --tag "$tag" --build-arg "FEDORA_BASE=$base" - <<'DOCKERFILE'
 ARG FEDORA_BASE=registry.fedoraproject.org/fedora:43
 FROM ${FEDORA_BASE}
-RUN dnf -y --setopt=install_weak_deps=False install python3 python3-gobject gtk3 vte291 gobject-introspection xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon procps-ng shadow-utils dejavu-sans-mono-fonts rsync git-core && \
+RUN dnf -y --setopt=install_weak_deps=False install python3 python3-gobject gtk3 vte291 gobject-introspection xorg-x11-server-Xvfb xorg-x11-xauth weston dbus-daemon procps-ng shadow-utils dejavu-sans-mono-fonts rsync git-core && \
     dnf clean all && dbus-uuidgen > /etc/machine-id && \
     dbus-uuidgen --ensure=/etc/machine-id && \
     useradd --uid 20001 --create-home --shell /bin/bash agyci
@@ -52,5 +52,6 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
     mkdir -m 0700 /tmp/agy-ci-runtime
     export XDG_RUNTIME_DIR=/tmp/agy-ci-runtime
     xvfb-run -a dbus-run-session -- python3 -B -m unittest discover -s tests/integration -p "test_gui_ci.py" -v
-    echo "PASS: Fedora 43 userspace deterministic suites and real GTK/VTE; not host kernel acceptance"
+    dbus-run-session -- bash tests/probes/fedora_wayland.sh
+    echo "PASS: Fedora 43 userspace deterministic suites and real GTK/VTE on X11 and native Wayland; not host kernel acceptance"
   '
