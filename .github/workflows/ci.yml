@@ -136,7 +136,7 @@ jobs:
   p0-runner:
     needs: static
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -149,6 +149,8 @@ jobs:
         run: bash tests/probes/runner.sh
       - name: Native GTK/VTE desktop widget smoke
         run: xvfb-run -a /usr/bin/python3 -m unittest discover -s tests/integration -p 'test_gui_ci.py' -v
+      - name: Fedora 43 native Python and GTK/VTE userspace (no host acceptance claim)
+        run: bash tests/probes/fedora_userspace.sh
       - name: Probe disposable Fedora VM feasibility (no host acceptance claim)
         run: sudo python3 tests/probes/fedora_feasibility.py
   p0-public-api:
@@ -188,7 +190,7 @@ jobs:
   fedora-feasibility:
     # Full install uses the exact tested package, never a separate image build.
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, 'probe(fedora)'))
-    needs: [static, p1-runtime]
+    needs: [static, p1-runtime, p0-runner]
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
