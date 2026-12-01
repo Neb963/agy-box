@@ -224,6 +224,7 @@ class Window(Gtk.ApplicationWindow):
         header.pack_start(button("+ New box", lambda _: self.create()))
         header.pack_end(button("Settings", lambda _: self.settings()))
         header.pack_end(button("Operations", lambda _: self.operation_window()))
+        header.pack_end(button("Diagnostics", lambda _: self.request(lambda: self.transport("doctor"), self.diagnostic_preview)))
         layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, margin=8)
         self.add(layout)
         self.message = label("Loading managed boxes…")
@@ -266,6 +267,37 @@ class Window(Gtk.ApplicationWindow):
         if schedule:
             self.request(lambda: self.transport("startup"), lambda r: self.refresh())
             GLib.timeout_add_seconds(2, self.refresh)
+
+    def diagnostic_preview(self, report):
+        import json
+        import zipfile
+        raw = json.dumps(report, ensure_ascii=True, indent=2) + "\n"
+        dialog = Gtk.Dialog(title="Local support preview", transient_for=self, modal=True)
+        dialog.set_default_size(760, 540)
+        dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+        dialog.add_button("Save local ZIP…", Gtk.ResponseType.APPLY)
+        view = Gtk.TextView(editable=False, monospace=True)
+        view.get_buffer().set_text(raw)
+        dialog.get_content_area().pack_start(scroll(view), True, True, 0)
+        dialog.show_all()
+        response = dialog.run()
+        dialog.destroy()
+        if response != Gtk.ResponseType.APPLY:
+            return
+        picker = Gtk.FileChooserDialog(title="Save local diagnostics", transient_for=self,
+                                       action=Gtk.FileChooserAction.SAVE)
+        picker.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK)
+        picker.set_current_name("agy-box-diagnostics.zip")
+        accepted = picker.run() == Gtk.ResponseType.OK
+        path = picker.get_filename()
+        picker.destroy()
+        if accepted and path:
+            try:
+                with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+                    archive.writestr("diagnostics.json", raw)
+                self.notice("Saved local diagnostics. Nothing was uploaded.")
+            except OSError:
+                self.notice("Cannot save diagnostics. Choose a new writable path.")
 
     def make_files(self):
         from .files_view import FilesView

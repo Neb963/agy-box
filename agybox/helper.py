@@ -16,7 +16,7 @@ ROOT = Path("/var/lib/agy-box")
 
 
 def parse(argv: list[str]) -> tuple[str, str | None]:
-    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile", "browse", "startup"):
+    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile", "browse", "startup", "doctor"):
         return argv[0], None
     if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover", "conversations", "history", "agy-version"):
         return argv[0], box_id(argv[1])
@@ -28,6 +28,9 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
     if command in ("submit", "distribute-github", "import-device"):
         from .startup import require_ready
         require_ready(state)
+    if command == "doctor" and value is None:
+        from .diagnostics import doctor
+        return doctor(ROOT, state)
     if command == "browse" and value is None:
         from .browser import files
         raw = sys.stdin.buffer.read(16385)
@@ -148,8 +151,24 @@ def main(argv: list[str]) -> int:
                 return attach(ROOT, state, argv[1:])
         command, value = parse(argv)
         trusted_parent(ROOT.parent)
-        with State.open(ROOT) as state:
-            result = dispatch(state, command, value)
+        import time
+        from .diagnostics import scope, emit, warning
+        with scope(ROOT) as log:
+            started = time.monotonic()
+            try:
+                with State.open(ROOT) as state:
+                    result = dispatch(state, command, value)
+                if command == "submit":
+                    log["operation"] = result.get("operation")
+                if command in ("box-status", "agy-version", "conversations", "history"):
+                    log["boxes"] = (value,)
+                if command not in ("overview", "operations", "status", "box-status", "operation-status", "browse", "conversations", "history", "github-status", "doctor"):
+                    emit("helper", "command", "success", started=started)
+            except ManagerError as error:
+                emit("helper", "command", "failed", started=started, code=error.code)
+                raise
+            if warning():
+                result["logging_warning"] = True
         encoded = json.dumps({"ok": True, "result": result}, ensure_ascii=True)
         if len(encoded) > 1024 * 1024:
             raise ManagerError("OUTPUT_LIMIT", "Result exceeds the helper response limit.")

@@ -91,18 +91,29 @@ def run(data: Path, state: State, operation: str) -> None:
             from .journal import transition
             with state.transaction():
                 transition(state, operation, "active")
-            try:
-                result = execute(data, state, command, parameters)
-                if any(child["status"] not in sup.TERMINAL for child in sup.children(state, operation)):
-                    raise ManagerError("RECOVERY_REQUIRED", "A child operation remains unresolved.")
-                sup.save_result(state, operation, result, "committed")
-            except ManagerError as error:
-                unresolved = any(c["status"] not in sup.TERMINAL for c in sup.children(state, operation))
-                sup.save_result(state, operation, {"code": error.code},
-                                "recovery_required" if unresolved or error.code.endswith("UNCERTAIN") else "failed")
-            except Exception:
-                sup.save_result(state, operation, {"code": "RECOVERY_REQUIRED"}, "recovery_required")
-                raise
+            from .diagnostics import scope, emit, warning
+            with scope(data, operation, boxes):
+                started = time.monotonic()
+                try:
+                    result = execute(data, state, command, parameters)
+                    if any(child["status"] not in sup.TERMINAL for child in sup.children(state, operation)):
+                        raise ManagerError("RECOVERY_REQUIRED", "A child operation remains unresolved.")
+                    emit("worker", "operation", "success", started=started)
+                    if warning():
+                        result["logging_warning"] = True
+                    sup.save_result(state, operation, result, "committed")
+                except ManagerError as error:
+                    unresolved = any(c["status"] not in sup.TERMINAL for c in sup.children(state, operation))
+                    outcome = "recovery_required" if unresolved or error.code.endswith("UNCERTAIN") else "failed"
+                    emit("worker", "operation", outcome, started=started, code=error.code)
+                    result = {"code": error.code}
+                    if warning():
+                        result["logging_warning"] = True
+                    sup.save_result(state, operation, result, outcome)
+                except Exception:
+                    emit("worker", "operation", "recovery_required", started=started, code="RECOVERY_REQUIRED")
+                    sup.save_result(state, operation, {"code": "RECOVERY_REQUIRED", "logging_warning": warning()}, "recovery_required")
+                    raise
         finally:
             state.parent_operation = None
 

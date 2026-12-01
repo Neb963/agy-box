@@ -75,6 +75,16 @@ def launch():
         module = importlib.util.module_from_spec(spec)
         sys.modules["agybox"] = module
         spec.loader.exec_module(module)
+        if sys.argv[1:] == ["doctor"]:
+            import json
+            from agybox.client import call
+            from agybox.errors import ManagerError
+            try:
+                print(json.dumps(call("doctor"), ensure_ascii=True, indent=2))
+                return 0
+            except ManagerError as error:
+                print(error.code + ": " + error.message, file=sys.stderr)
+                return 1
         from agybox.gui import main
         return main(sys.argv[1:])
     finally:

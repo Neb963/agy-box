@@ -33,6 +33,8 @@ _LIMIT = 1024 * 1024
 
 def _docker_output(arguments: list[str], *, timeout: int = 30, data: bytes | None = None) -> bytes:
     """Internal fixed call sites only; never forward owner or box argv."""
+    from .diagnostics import emit
+    started = time.monotonic()
     args = [DOCKER, "--host", "unix:///var/run/docker.sock", *arguments]
     if data is not None and (type(data) is not bytes or len(data) > 4096):
         raise ManagerError("INVALID_ARGUMENT", "Invalid private control input.")
@@ -69,6 +71,8 @@ def _docker_output(arguments: list[str], *, timeout: int = 30, data: bytes | Non
             code = process.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             raise ManagerError("RUNTIME_TIMEOUT", "Docker operation timed out; reconcile before retry.") from None
+        emit("docker", "subprocess", "failed" if code else "success", started=started,
+             exit_status=code, code="RUNTIME_COMMAND_FAILED" if code else None)
         if code:
             raise ManagerError("RUNTIME_COMMAND_FAILED", "Docker operation failed; reconcile before retry.")
         return bytes(data)

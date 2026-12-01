@@ -43,6 +43,8 @@ DENIED = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
 
 def _run(argv: list[str], *, data: bytes | None = None, timeout: int = 15) -> bytes:
     """Fixed call sites, no shell, never forward diagnostics containing secrets."""
+    from .diagnostics import emit
+    started = time.monotonic()
     try:
         result = subprocess.run(argv, **({"input": data} if data is not None else {"stdin": subprocess.DEVNULL}),
                                 stdout=subprocess.PIPE,
@@ -50,7 +52,10 @@ def _run(argv: list[str], *, data: bytes | None = None, timeout: int = 15) -> by
                                 close_fds=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise ManagerError("NETWORK_COMMAND", "Host network operation unavailable or timed out; reconcile.") from None
-    if result.returncode or len(result.stdout) > 1024 * 1024:
+    failed = bool(result.returncode or len(result.stdout) > 1024 * 1024)
+    emit("network", "subprocess", "failed" if failed else "success", started=started,
+         exit_status=result.returncode, code="NETWORK_COMMAND" if failed else None)
+    if failed:
         raise ManagerError("NETWORK_COMMAND", "Host network operation failed; reconcile before retry.")
     return result.stdout
 
