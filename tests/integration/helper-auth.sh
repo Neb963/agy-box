@@ -59,6 +59,8 @@ sudo -l -U "$owner"
 runuser -u "$owner" -- sudo -n /usr/bin/cat "$fixture" | grep -qx synthetic-control
 test -n "$(find "$iolog" -type f -name log.json -print -quit)"
 before=$(find "$iolog" -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum)
+# Inspect only fixed synthetic install paths; do not inspect arbitrary files.
+stat -c "%n uid=%u gid=%g mode=%a links=%h type=%F" / /opt "$root" "$root/releases" "$root/releases/test" "$root/releases/test/agybox" "$root/releases/test/agybox/"*.py "$root/owner.uid" "$root/upgrade.lock" "$root/active"
 # Seed a synthetic output canary via the trusted Python module, not the helper.
 runuser -u "$owner" -- sudo -n "$root/helper" status | python3 -c 'import json,sys; assert json.load(sys.stdin)["ok"]'
 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
