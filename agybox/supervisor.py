@@ -49,7 +49,7 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
         if set(p) != {"box", "confirmed"} or p["confirmed"] is not True:
             raise ManagerError("CONFIRM_" + command.upper(), "Explicit destructive lifecycle confirmation is required.")
         return command, [box_id(p["box"])], dict(p)
-    if command in ("start", "stop", "reconnect", "provision-github"):
+    if command in ("start", "stop", "reconnect", "provision-github", "retry-create"):
         if set(p) != {"box"}:
             raise ManagerError("INVALID_ARGUMENT", "Expected a box ID.")
         return command, [box_id(p["box"])], dict(p)
@@ -230,6 +230,9 @@ def recover(data: Path, state: State, operation: str) -> dict:
                                     _store_observation(state, state.get_box(value), Observation("Offline"))
                             with state.transaction():
                                 transition(state, child["id"], "rolled_back")
+                        elif child["kind"] == "create":
+                            from .lifecycle import recover_creation
+                            recover_creation(data, state, child["id"])
                         elif child["kind"] == "delete":
                             from .deletion import recover_delete
                             recover_delete(data, state, child["id"])
@@ -252,10 +255,18 @@ def recover(data: Path, state: State, operation: str) -> dict:
                     # recovery. Do not report that removed registration as
                     # rolled back, and retain the child outcome evidence.
                     retired = any(c["kind"] in ("delete", "rebuild") and c["status"] == "committed" for c in settled)
-                    save_result(state, operation,
-                                {"recovered": True, "children": [{"id": c["id"], "kind": c["kind"],
-                                                                   "status": c["status"]} for c in settled]},
-                                "committed" if retired else "rolled_back")
+                    created = any(c["kind"] == "create" and c["status"] == "committed" for c in settled)
+                    result = {"recovered": True, "children": [{"id": c["id"], "kind": c["kind"],
+                                                               "status": c["status"]} for c in settled]}
+                    if created:
+                        from .credentials import current
+                        profile = current(state)
+                        box = state.get_box(boxes[0])
+                        result["box"] = box.id
+                        result["credential_pending"] = profile is not None and box.credential_generation != profile.generation
+                    save_result(state, operation, result,
+                                "failed" if result.get("credential_pending") else
+                                "committed" if retired or created else "rolled_back")
                 except Exception:
                     with state.transaction():
                         transition(state, operation, "recovery_required")

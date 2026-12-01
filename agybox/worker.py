@@ -29,10 +29,14 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
     if command == "transfer":
         from .transfers import run
         return run(data, state, state.parent_operation, p, image(state))
-    if command == "create":
-        catalog_status(data).catalog.require_active(p["relay"])
-        box = lifecycle.provision_box(data, state, p["name"], p["relay"], image(state),
-                                      cpus=p["cpus"], memory_mib=p["memory_mib"], identifier=p["box"])
+    if command in ("create", "retry-create"):
+        if command == "create":
+            catalog_status(data).catalog.require_active(p["relay"])
+            box = lifecycle.provision_box(data, state, p["name"], p["relay"], image(state),
+                                          cpus=p["cpus"], memory_mib=p["memory_mib"], identifier=p["box"])
+        else:
+            catalog_status(data).catalog.require_active(state.get_box(p["box"]).relay)
+            box = lifecycle.retry_provision(data, state, p["box"], image(state))
         profile = credentials.current(state)
         if profile:
             credentials.provision_locked(data, state, box, profile, label=_mount_label(box) or None)

@@ -442,6 +442,67 @@ class RuntimeIntegration(unittest.TestCase):
                             == "synthetic-keyring-canary")
             print("PASS: real production private keyring, reused native services, separate attachment processes, restart persistence and non-destructive wrong/missing-secret rejection")
 
+    def _interrupt_creation(self, step):
+        from agybox.lifecycle import recover_creation
+        identifier = new_id()
+        with State.open(self.root):
+            pass
+        pid = os.fork()
+        if pid == 0:
+            def boundary(name):
+                if name == step:
+                    os.kill(os.getpid(), signal.SIGKILL)
+            try:
+                with State.open(self.root) as state, patch("agybox.lifecycle.require_daemon_compatible"):
+                    provision_box(self.root, state, "Interrupted", "se-sto-wg-001", self.image,
+                                  cpus=2, identifier=identifier, boundary=boundary)
+            except BaseException:
+                os._exit(11)
+            os._exit(12)
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFSIGNALED(status), f"Create did not reach {step}: {status}")
+        self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
+        with State.open(self.root) as state, box_locks(self.root / "locks", [identifier]):
+            box = state.get_box(identifier)
+            for value in docker("ps", "-aq", "--no-trunc", "--filter", "label=" + BOX_LABEL + "=" + identifier).stdout.split():
+                self.owned.append(replace(box, container=value))
+            operation = state.connection.execute("SELECT id FROM operations WHERE kind='create'").fetchone()[0]
+            if step == "create-docker-pending":
+                with self.assertRaises(ManagerError) as failure:
+                    recover_creation(self.root, state, operation)
+                self.assertEqual(failure.exception.code, "RECOVERY_REQUIRED")
+                self.assertEqual(state.pending_count(), 1)
+                self.assertIsNone(state.get_box(identifier).container)
+            else:
+                expected = "committed" if step == "create-candidate-verified" else "failed"
+                self.assertEqual(recover_creation(self.root, state, operation), expected)
+                self.assertEqual(state.pending_count(), 0)
+        return identifier
+
+    def test_create_recovery_before_submission_and_explicit_retry(self):
+        from agybox.lifecycle import retry_provision
+        identifier = self._interrupt_creation("create-private-prepared")
+        unlock = read_unlock_secret(self.root, identifier)
+        with State.open(self.root) as state, patch("agybox.lifecycle.require_daemon_compatible"):
+            result = retry_provision(self.root, state, identifier, self.image)
+            self.owned.append(result)
+            self.assertEqual(read_unlock_secret(self.root, identifier), unlock)
+            self.assertEqual(state.get_box(identifier), result)
+            self.assertEqual(state.pending_count(), 0)
+            self.assertEqual(inspect_managed(result), "created")
+
+    def test_create_recovery_adopts_only_exact_verified_candidate(self):
+        identifier = self._interrupt_creation("create-candidate-verified")
+        with State.open(self.root) as state:
+            result = state.get_box(identifier)
+            self.assertEqual(inspect_managed(result), "created")
+            self.assertEqual(state.pending_count(), 0)
+            self.assertEqual(len(self.owned), 1)
+            self.assertEqual(self.owned[0], result)
+
+    def test_create_uncertain_same_boot_submission_stays_blocked(self):
+        self._interrupt_creation("create-docker-pending")
+
     def test_failed_create_retains_intent_and_private_paths(self):
         with State.open(self.root) as state:
             with patch("agybox.lifecycle.require_daemon_compatible"), patch(

@@ -17,3 +17,5 @@ Record concrete mistakes, blockers and reproducible lessons here as they arise. 
 - `Path.mkdir(parents=True, mode=0o755)` does not apply the requested mode to intermediate parents. Under umask 0002 the implicit parent is 0775; explicitly create/chmod the trusted release ancestor and test rejection of unsafe permissions rather than weakening launcher validation.
 
 - Private same-box rebuild snapshots differ from exported cross-box copies: normalizing UID/GID, stripping raw modes or rejecting ordinary absolute home symlinks would lose native state. Preserve original private roots by rename and verify an independent clone without following links. Exclude SELinux labels from the clone and verify the new container's private categories; never re-label the original backup for the candidate.
+
+- A successful absence query is not enough to settle an interrupted Docker create: a daemon-side request may outlive its client. Persist the pre-submission phase before issuing create; recover an exact verified candidate, or keep an ambiguous same-boot absence blocked. A subsequent boot can prove the old daemon request is gone.
