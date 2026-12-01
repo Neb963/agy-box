@@ -1,6 +1,6 @@
 # Confirm the intended host (G1)
 
-The owner supplied actual host evidence and replied `its ok` to the request to confirm the intended host and storage path. The evidence establishes Fedora 43 KDE, x86-64, enforcing SELinux and Btrfs at the existing storage ancestor. G1 remains open in [issue #1](https://github.com/Neb963/agy-box/issues/1) pending separate approval and incorporation of the required normative host changes. P1 must not begin until then.
+The owner supplied actual host evidence and replied `its ok` to the request to confirm the intended host and storage path. The evidence establishes Fedora 43 KDE, x86-64, enforcing SELinux and Btrfs at the existing storage ancestor. The owner subsequently replied **Approved. Continue implementation.** to the explicit Fedora-specific amendment approval request. G1 is resolved by SPEC.md v0.6; [issue #1](https://github.com/Neb963/agy-box/issues/1) tracks the decision.
 
 From the repository checkout on the Linux machine that will run agy-box:
 
@@ -57,11 +57,11 @@ The following is the owner's report, not a test executed by the implementation a
 }
 ```
 
-## Proposed host-specific amendment (not approved or normative)
+## Approved host-specific amendment
 
-SPEC.md v0.5 expressly requires revising the host baseline, package dependencies, MAC verification and transfer labeling before P1 if Fedora is confirmed. The following bounded amendment requires owner approval before applying it to SPEC.md. All unrelated requirements remain unchanged.
+SPEC.md v0.5 expressly requires revising the host baseline, package dependencies, MAC verification and transfer labeling before P1 if Fedora is confirmed. The owner explicitly approved the following bounded amendment on 2026-12-01; it is incorporated into SPEC.md v0.6. All unrelated requirements remain unchanged.
 
-| Area | Proposed change | Verification |
+| Area | Approved change | Verification |
 |---|---|---|
 | Host | Support Fedora 43 KDE Plasma, x86-64, systemd, cgroups v2, enforcing SELinux; no Ubuntu host support in v1. Retain Ubuntu 24.04 box image. | Preflight on Fedora; reject unsupported OS, architecture or inactive SELinux. |
 | Host GUI | Use Fedora system Python 3.14, GTK 3, PyGObject, VTE 2.91. | Import Gtk 3.0 and Vte 2.91; desktop/PTY smoke on Fedora KDE. |
@@ -72,4 +72,4 @@ SPEC.md v0.5 expressly requires revising the host baseline, package dependencies
 
 Sources for proposed package mappings and private bind labeling (availability evidence, not installation tests): [Fedora Moby](https://packages.fedoraproject.org/pkgs/moby-engine/moby-engine/), [Docker CLI](https://packages.fedoraproject.org/pkgs/moby-engine/docker-cli/), [container-selinux](https://packages.fedoraproject.org/pkgs/container-selinux/container-selinux/), [Fedora 43 PyGObject/Python ABI](https://packages.fedoraproject.org/pkgs/pygobject3/python3-gobject/fedora-43.html), [GTK 3](https://packages.fedoraproject.org/pkgs/gtk3/gtk3/), [VTE GTK 3](https://packages.fedoraproject.org/pkgs/vte291/vte291/), [Docker bind mounts](https://docs.docker.com/engine/storage/bind-mounts/#configure-the-selinux-label).
 
-After approval, update canonical SPEC.md, PLAN.md, ci-guidelines.md and handoff consistently; record the approval and resolve issue #1. Begin P1a only after the approved amendment is committed. No owner-host mutation or live provider authorization is implied.
+Canonical SPEC.md, PLAN.md, ci-guidelines.md and handoff are updated consistently. Proceed with P1a. The owner-host report does not establish Docker compatibility, successful installation, actual Btrfs rename domain or cross-box label isolation; those checks remain outstanding. No owner-host mutation or live provider authorization is implied.

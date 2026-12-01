@@ -35,7 +35,7 @@ Authority: approved SPEC.md. Complete phases in order unless a dependency explic
 
 ## Implementation notes accepted with the final audit
 
-- G1 blocks P1, not generic P0. Do not infer Fedora from reviewer statements. Resolve the host baseline from actual owner output.
+- G1 resolved by actual owner output and explicit Fedora amendment approval; implement the single Fedora 43 KDE host baseline in SPEC.md v0.6. Ubuntu 24.04 box image and generic hosted runner remain unchanged. Host-specific checks remain mandatory; use a disposable Fedora VM or authorized local verification if unavailable.
 - GUI and helper lifetime shared locks must be nonblocking: LOCK_SH | LOCK_NB. Any rollback after activation must reacquire exclusive lock.
 - Refresh host address snapshots on demand during start/reconnect/status/probe; no background watcher daemon.
 - Verify that the headless keyring has a usable default collection, not merely a running daemon. Use synthetic secrets and prove persistence across restart.

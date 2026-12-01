@@ -10,7 +10,7 @@ The release will provide one installer command from a trusted versioned archive.
 
 Use the private GitHub repository as the durable source of truth. Read [AGENTS.md](AGENTS.md) before editing; use [ci-guidelines.md](ci-guidelines.md) when changing CI. Live owner tests use local credentials only.
 
-The owner confirmed Fedora 43 KDE, x86-64 and enforcing SELinux. The supported host amendment still requires explicit approval under G1 before runtime implementation. The Ubuntu 24.04 box image is independent of the host distribution.
+The sole supported host is Fedora 43 KDE, x86-64, enforcing SELinux. G1 is resolved by the owner-approved v0.6 amendment. The Ubuntu 24.04 box image is independent of the host distribution.
 
 ## P0 probes
 
@@ -22,4 +22,4 @@ python3 -m unittest discover -s tests/probes -p 'test_*.py' -v
 
 The native Docker/keyring, sudo/Docker/tmux and runner-primitive probes run only on disposable GitHub Actions runners. See [compatibility evidence and its limits](docs/p0-compatibility.md).
 
-For the remaining host gate, see [G1 evidence and proposed amendment](docs/host-baseline.md). [Native AGY login acceptance](docs/native-login-probe.md) is a separate, explicitly deferred owner-local procedure; it is not exercised by CI.
+See [G1 evidence and approved host amendment](docs/host-baseline.md). [Native AGY login acceptance](docs/native-login-probe.md) is a separate, explicitly deferred owner-local procedure; it is not exercised by CI.
