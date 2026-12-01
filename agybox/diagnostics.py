@@ -178,6 +178,34 @@ def recent(root):
         return [], True
 
 
+def storage_status(root):
+    from .runtime import _docker_output
+    from .storage import disk_space
+    from dataclasses import asdict
+
+    def volume(path):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            value = disk_space(fd)
+            return {**asdict(value), "warning": value.warning}
+        finally:
+            os.close(fd)
+
+    result = {"managed": None, "docker": None}
+    try:
+        result["managed"] = volume(root)
+    except OSError:
+        pass
+    try:
+        path = json.loads(_docker_output(["info", "--format", "{{json .DockerRootDir}}"]))
+        if type(path) is not str or not Path(path).is_absolute():
+            raise ValueError()
+        result["docker"] = volume(path)
+    except (ManagerError, OSError, ValueError, TypeError):
+        pass
+    return result
+
+
 def doctor(root, state):
     """No journal payloads, environment variables, raw inspect or command output."""
     from .runtime import _docker_output, inspect_managed, verify_config
@@ -202,6 +230,7 @@ def doctor(root, state):
     except OSError:
         report["selinux_enforcing"] = None
     report["cgroup_v2"] = Path("/sys/fs/cgroup/cgroup.controllers").is_file()
+    report["storage"] = storage_status(root)
     try:
         version = _docker_output(["version", "--format", "{{.Server.Version}}"]).decode("ascii").strip()
         report["docker"] = version if _VERSION.fullmatch(version) else "Unrecognized"

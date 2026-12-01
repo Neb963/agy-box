@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import gi
@@ -241,6 +242,9 @@ class Window(Gtk.ApplicationWindow):
         layout.pack_start(self.message, False, False, 0)
         self.log_warning = label("")
         layout.pack_start(self.log_warning, False, False, 0)
+        self.catalog_notice, self.disk_notice = label(""), label("")
+        layout.pack_start(self.catalog_notice, False, False, 0)
+        layout.pack_start(self.disk_notice, False, False, 0)
         split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         split.set_position(235)
         layout.pack_start(split, True, True, 0)
@@ -279,6 +283,8 @@ class Window(Gtk.ApplicationWindow):
         if schedule:
             self.startup()
             GLib.timeout_add_seconds(2, self.refresh)
+            GLib.timeout_add_seconds(60, self.refresh_space)
+            GLib.timeout_add_seconds(3600, self.refresh_catalog)
 
     def startup(self):
         if self.starting:
@@ -297,7 +303,36 @@ class Window(Gtk.ApplicationWindow):
                 self.notice("Host preflight complete.")
             self.update_selected()
             self.refresh()
+            if self.ready:
+                self.refresh_catalog()
+                self.refresh_space()
         self.queue.submit(lambda: self.transport("startup"), done)
+
+    def refresh_catalog(self, force=False):
+        if not self.alive:
+            return GLib.SOURCE_REMOVE
+        if self.ready:
+            def shown(result):
+                self.catalog_notice.set_text("Relay catalog: stale cache. Refresh in Settings." if result["stale"] else
+                                             f"Relay catalog: {len(result['catalog']['relays'])} relays.")
+            self.request(lambda: self.transport("catalog-refresh" if force else "catalog"), shown,
+                         error=lambda error: self.catalog_notice.set_text("Relay catalog: " + error.message))
+        return GLib.SOURCE_CONTINUE
+
+    def refresh_space(self):
+        if not self.alive:
+            return GLib.SOURCE_REMOVE
+        def shown(result):
+            parts, warnings = [], []
+            for key, name in (("managed", "Box data"), ("docker", "Docker")):
+                value = result.get(key)
+                parts.append(name + ": " + (f"{value['free'] / 1024**3:.1f} GiB free" if value else "Unavailable"))
+                if value and value["warning"]:
+                    warnings.append(name)
+            self.disk_notice.set_text(" · ".join(parts) + (" · Low space: " + ", ".join(warnings) if warnings else ""))
+        self.request(lambda: self.transport("disk-space"), shown,
+                     error=lambda error: self.disk_notice.set_text("Disk space unavailable: " + error.code))
+        return GLib.SOURCE_CONTINUE
 
     def backup_window(self, result):
         d = Gtk.Dialog(title="Retained backups", transient_for=self, modal=True)
@@ -557,44 +592,65 @@ class Window(Gtk.ApplicationWindow):
             p["confirmed"] = True
         self.submit(command, p)
 
-    def relay_dialog(self, title, initial, callback, *, create=False):
+    def relay_dialog(self, title, initial, callback, *, create=False, force=False, draft=None):
         def loaded(result):
             relays = result["catalog"]["relays"]
-            relay = Gtk.ComboBoxText.new_with_entry()
-            for r in relays:
-                if r["active"]:
-                    relay.append(r["hostname"], r["hostname"])
-            relay.set_active_id(initial or "")
-            name, memory, cpu = entry("New box"), Gtk.SpinButton.new_with_range(256, 32768, 256), Gtk.SpinButton.new_with_range(1, 32, 1)
-            memory.set_value(2048); cpu.set_value(2)
-            fields = [("Name", name), ("Relay hostname", relay), ("Memory MiB", memory), ("CPUs", cpu)] if create else [("Relay hostname", relay)]
-            detail = "Stale cached catalog." if result["stale"] else "Choose an exact active relay hostname."
-            # Read values before destroying the dialog; Gtk widgets remain
-            # referenced, but their children may have been destroyed.
+            relay = Gtk.ComboBoxText()
+            search = Gtk.SearchEntry()
+            search.set_placeholder_text("Hostname, country or city")
+            by_name = {r["hostname"]: r for r in relays}
+            selected = initial
+            def filter_relays(_=None):
+                nonlocal selected
+                selected = relay.get_active_id() or selected
+                relay.remove_all()
+                needle = search.get_text().casefold().strip()
+                if initial and initial not in by_name:
+                    relay.append(initial, initial + " · Missing from catalog")
+                for r in relays:
+                    if r["hostname"] == initial or any(needle in r[k].casefold() for k in ("hostname", "country", "city")):
+                        relay.append(r["hostname"], r["hostname"] + " · " + r["city"] + ", " + r["country"]
+                                     + (" · Active" if r["active"] else " · Inactive"))
+                if selected:
+                    relay.set_active_id(selected)
+            search.connect("search-changed", filter_relays)
+            filter_relays()
+            values = draft or {}
+            name = entry(values.get("name", "New box"))
+            memory = Gtk.SpinButton.new_with_range(256, 32768, 256)
+            cpu = Gtk.SpinButton.new_with_range(1, max(1, os.cpu_count() or 1), 1)
+            memory.set_value(values.get("memory_mib", 2048))
+            cpu.set_value(values.get("cpus", min(2, os.cpu_count() or 1)))
+            fields = [("Search relay", search), ("Relay", relay)]
+            if create:
+                fields = [("Name", name), *fields, ("Memory MiB", memory), ("CPUs", cpu)]
+            detail = "Stale cached catalog; Refresh catalog to retry." if result["stale"] else "Choose an exact active relay."
             d = Gtk.Dialog(title=title, transient_for=self, modal=True)
             d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            d.add_button("Refresh catalog", 10)
             d.add_button("Apply", Gtk.ResponseType.OK)
             grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin=12)
             grid.attach(label(detail), 0, 0, 2, 1)
-            for i, (n, w) in enumerate(fields, 1):
-                grid.attach(label(n), 0, i, 1, 1)
-                w.get_accessible().set_name(n)
-                grid.attach(w, 1, i, 1, 1)
+            for n, (caption, widget) in enumerate(fields, 1):
+                grid.attach(label(caption), 0, n, 1, 1)
+                widget.get_accessible().set_name(caption)
+                grid.attach(widget, 1, n, 1, 1)
             d.get_content_area().add(grid)
             d.show_all()
-            if d.run() == Gtk.ResponseType.OK:
-                selected = relay.get_child().get_text()
-                values = {"relay": selected}
-                if create:
-                    values.update(name=name.get_text(), memory_mib=memory.get_value_as_int(), cpus=cpu.get_value_as_int())
-                d.destroy()
-                if selected not in {r["hostname"] for r in relays if r["active"]}:
-                    self.notice("Choose an exact active relay.")
-                    return
+            response = d.run()
+            selected = relay.get_active_id()
+            values = {"relay": selected}
+            if create:
+                values.update(name=name.get_text(), memory_mib=memory.get_value_as_int(), cpus=cpu.get_value_as_int())
+            d.destroy()
+            if response == 10:
+                return self.relay_dialog(title, selected or initial, callback, create=create, force=True, draft=values)
+            if response == Gtk.ResponseType.OK:
+                if not selected or not by_name.get(selected, {}).get("active"):
+                    return self.notice("Choose an exact active relay. Missing or inactive selections cannot start a new tunnel.")
                 callback(values)
-            else:
-                d.destroy()
-        self.request(lambda: self.transport("catalog"), loaded)
+        self.request(lambda: self.transport("catalog-refresh" if force else "catalog"), loaded,
+                     error=lambda error: self.notice(error.message + " Refresh catalog in Settings, then retry."))
 
     def create(self):
         self.relay_dialog("Create box", "", lambda p: self.submit("create", p), create=True)
@@ -724,6 +780,7 @@ class Window(Gtk.ApplicationWindow):
             d.get_content_area().add(box)
             box.pack_start(label("Mullvad · one approved WireGuard device"), False, False, 0)
             button("Import device configuration…", lambda _: self.import_device(), box)
+            button("Refresh relay catalog", lambda _: self.refresh_catalog(force=True), box)
             box.pack_start(label("GitHub · one approved native credential"), False, False, 0)
             box.pack_start(label((profile["name"] + " · " + profile["email"] +
                                   " · generation " + str(profile["generation"]) +

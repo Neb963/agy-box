@@ -16,7 +16,7 @@ ROOT = Path("/var/lib/agy-box")
 
 
 def parse(argv: list[str]) -> tuple[str, str | None]:
-    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile", "browse", "startup", "doctor", "backups"):
+    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "catalog-refresh", "disk-space", "import-device", "github-status", "distribute-github", "reconcile", "browse", "startup", "doctor", "backups"):
         return argv[0], None
     if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover", "conversations", "history", "agy-version"):
         return argv[0], box_id(argv[1])
@@ -94,10 +94,13 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
             "SELECT o.id FROM operations o JOIN operation_payloads p ON o.id=p.operation_id "
             "WHERE json_type(p.payload_json,'$.worker_request')='object' ORDER BY o.created_utc DESC LIMIT 100")
         return {"operations": [supervisor.status(state, row[0]) for row in rows]}
-    if command == "catalog" and value is None:
+    if command == "disk-space" and value is None:
+        from .diagnostics import storage_status
+        return storage_status(ROOT)
+    if command in ("catalog", "catalog-refresh") and value is None:
         from .relay import catalog_status
-        result = catalog_status(ROOT)
-        return {"catalog": asdict(result.catalog), "stale": result.stale}
+        result = catalog_status(ROOT, refresh=command == "catalog-refresh")
+        return {"catalog": asdict(result.catalog), "stale": result.stale, "fetched_at": result.fetched_at}
     if command == "import-device" and value is None:
         from .locking import admission_lock
         from .wireguard_config import import_device
