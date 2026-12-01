@@ -83,7 +83,8 @@ class ConversationsView(Gtk.Box):
         if not source or not ids or not all(self.rows[i][mode] for i in ids):
             return self.window.notice("Select conversations with the required local source files.")
         policy = choose_destinations(self.window, source, None,
-                                     "Copy native database and brain" if mode == "native" else "Copy AGY Markdown")
+                                     "Copy native database and brain" if mode == "native" else "Copy AGY Markdown",
+                                     native=mode == "native")
         if policy:
             self.window.submit("transfer", dict(policy, source=source, scope=mode, paths=ids))
 

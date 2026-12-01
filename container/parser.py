@@ -280,7 +280,10 @@ def transcript_records(path, budget):
             yield text, event
 
 
-def markdown(limit):
+def markdown(limit, source_version=None):
+    if source_version is not None and (len(source_version) > 128 or not re.fullmatch(
+            r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]{1,64})?", source_version, re.ASCII)):
+        raise Invalid("MARKDOWN_INVALID")
     summaries = []
     consumed = 0
     for item in selected():
@@ -307,7 +310,7 @@ def markdown(limit):
         output = SCRATCH / (item.name + ".md")
         with output.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write("# AGY conversation context\n\n")
-            stream.write(f"- Original ID: \`{item.name}\`\n- Source CLI version: unknown\n- Workspace: unknown\n")
+            stream.write(f"- Original ID: \`{item.name}\`\n- Source CLI version (last observed): {source_version or 'unknown'}\n- Workspace: unknown\n")
             stream.write(f"- Export UTC: {datetime.datetime.now(datetime.timezone.utc).isoformat()}\n")
             stream.write("- Completeness: **Partial**\n\n")
             for reason in reasons:
@@ -369,9 +372,11 @@ def main() -> int:
     os.umask(0o077)
     result = {"ok": False, "code": "PARSER_FAILED"}
     try:
-        if os.geteuid() != 1000 or len(sys.argv) != 3:
+        if os.geteuid() != 1000 or len(sys.argv) not in (3, 4):
             raise Invalid("PARSER_FAILED")
         mode, limit = sys.argv[1], int(sys.argv[2])
+        if len(sys.argv) == 4 and mode != "markdown":
+            raise Invalid("PARSER_FAILED")
         if not 1 <= limit <= 4 * 1024**3:
             raise Invalid("INPUT_LIMIT")
         if mode in ("git-repository", "git-workspace", "git-files"):
@@ -379,7 +384,7 @@ def main() -> int:
         elif mode == "native":
             result = native(limit)
         elif mode == "markdown":
-            result = markdown(limit)
+            result = markdown(limit, sys.argv[3] if len(sys.argv) == 4 else None)
         else:
             raise Invalid("PARSER_FAILED")
     except Invalid as error:

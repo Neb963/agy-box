@@ -154,7 +154,7 @@ def cleanup(state: State, operation: str) -> None:
 
 
 def run(data: Path, state: State, operation: str, image: str, mode: str, *,
-        limit: int = 256 * 1024**2) -> dict:
+        limit: int = 256 * 1024**2, source_version: str | None = None) -> dict:
     """Caller has durable operation/request intent and affected locks.
 
     Inputs and outputs are only the fixed operation directories. Any launch
@@ -175,6 +175,11 @@ def run(data: Path, state: State, operation: str, image: str, mode: str, *,
             "--log-driver", "none", "--no-healthcheck",
             "--volume", f"{source}:/input:ro,Z", "--volume", f"{scratch}:/scratch:rw,Z",
             "--entrypoint", "/usr/bin/python3", image_id(image), "-I", PARSER, mode, str(limit)]
+    if source_version is not None:
+        from .agy_install import normalized_version
+        if mode != "markdown" or normalized_version(source_version) is None:
+            raise ManagerError("INVALID_ARGUMENT", "Invalid parser version metadata.")
+        argv.append(source_version)
     _write_marker(state, operation, None, replace=False)
     try:
         value = container_id(_docker_output(argv).decode("ascii").strip())

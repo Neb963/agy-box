@@ -102,7 +102,10 @@ def snapshot(data, state, operation, p, image):
                 os.fsync(parent)
         for path, slot, manifest in items:
             copy_stage(src, path, dst, slot, expected=manifest.fingerprint, cancel=cancelled)
-    result = sandbox.run(data, state, operation, image, mode, limit=limit)
+    from .agy_install import cached_version
+    observed = cached_version(state, box)
+    result = sandbox.run(data, state, operation, image, mode, limit=limit,
+                         source_version=observed if mode == "markdown" else None)
     if type(result.get("conversations")) is not list or len(result["conversations"]) != len(ids):
         raise ManagerError("PARSER_FAILED", "Confined conversation output is incomplete.")
     summaries = []
@@ -133,6 +136,6 @@ def snapshot(data, state, operation, p, image):
             if entry["fingerprint"] is not None:
                 verify_stage(root, ("ready", f"target-{i:04d}"), entry["fingerprint"], sync=True)
     manifest = {"version": 1, "source": box.id, "scope": mode, "targets": targets,
-                "destinations": p["destinations"], "conversations": summaries}
+                "destinations": p["destinations"], "conversations": summaries, "source_version": observed}
     _persist(state, operation, snapshot_manifest=manifest)
     return manifest

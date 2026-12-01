@@ -180,6 +180,9 @@ def _retained(data: Path, state: State, snapshot: str, destinations: list[str]) 
         manifest = payload["snapshot_manifest"]
         if manifest["version"] != 1 or manifest["scope"] not in MODES:
             raise ValueError()
+        from .agy_install import normalized_version
+        if manifest.get("source_version") is not None and normalized_version(manifest["source_version"]) is None:
+            raise ValueError()
         if not set(destinations).issubset(manifest["destinations"]):
             raise ValueError()
         if not manifest["targets"] or len(manifest["targets"]) > 128:
@@ -239,7 +242,14 @@ def _one(data: Path, state: State, operation: str, snapshot: str, manifest: dict
             prepare(state, child, destination, snapshot, roots, selections,
                     label=label, was_running=prior_running)
             result = commit(state, child, roots)
-        return {"box": destination.id, "status": result, "operation": child}
+        outcome = {"box": destination.id, "status": result, "operation": child}
+        if manifest["scope"] == "native":
+            from .agy_install import cached_version
+            src, dst = manifest.get("source_version"), cached_version(state, destination)
+            outcome.update(source_version=src, destination_version=dst,
+                           version_warning="Different last-observed AGY versions; verify native resume."
+                           if src and dst and src != dst else None)
+        return outcome
     except (ManagerError, OSError) as error:
         code = error.code if isinstance(error, ManagerError) else "STORAGE_IO"
         row = state.connection.execute("SELECT o.status,p.payload_json FROM operations o "

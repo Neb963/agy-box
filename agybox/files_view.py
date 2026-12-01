@@ -101,18 +101,28 @@ class Pane(Gtk.Box):
                 for p in paths if model[p][1] != "blocked"] if self.loaded else []
 
 
-def choose_destinations(window, source, preferred, title):
+def choose_destinations(window, source, preferred, title, *, native=False):
     dialog = Gtk.Dialog(title=title, transient_for=window, modal=True)
     dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
     dialog.add_button("Confirm", Gtk.ResponseType.OK)
     area = dialog.get_content_area()
     area.pack_start(label("Selected running boxes will stop; prior running state is restored when safe. Only explicitly selected replacements overwrite different targets."), False, False, 6)
+    source_version = window.rows.get(source, {}).get("agy_version") if native else None
+    if native:
+        area.pack_start(label("Source AGY version (last observed): " + (source_version or "Unknown") +
+                              ". Different versions may affect native resume, but do not prevent copying a valid pair."), False, False, 6)
     rows = []
     for identifier, row in window.rows.items():
         if identifier == source:
             continue
         line = Gtk.Box(spacing=8)
-        selected = Gtk.CheckButton(label=row["box"]["name"])
+        caption = row["box"]["name"]
+        if native:
+            version = row.get("agy_version")
+            caption += " · AGY " + (version or "unknown")
+            if version and source_version and version != source_version:
+                caption += " · Version differs"
+        selected = Gtk.CheckButton(label=caption)
         selected.set_active(identifier == preferred)
         replace = Gtk.CheckButton(label="Replace with backup")
         line.pack_start(selected, True, True, 0)
