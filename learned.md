@@ -9,3 +9,5 @@ Record concrete mistakes, blockers and reproducible lessons here as they arise. 
 - In Bash cleanup traps, `set +e` alone does not suppress an inherited ERR trap. Save the original status and disable EXIT/ERR traps before expected idempotent teardown failures, then return the original status.
 
 - GitHub-hosted runner images can contain an existing sudoers drop-in with mode 0644. Full-tree visudo detects this even when the proposed new policy is correct. Correct and restore the known runner fixture's permissions only inside disposable CI; never waive the production full-tree check.
+
+- A root-owned executable under a writable ancestor can be replaced even if its own mode is safe. The GitHub runner's /opt was 0777; the helper correctly refused it. Verify all fixed executable ancestors before granting sudo authorization, and normalize only the disposable CI fixture.

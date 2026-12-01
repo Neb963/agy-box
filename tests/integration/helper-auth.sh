@@ -15,6 +15,7 @@ done
 ! id "$owner" >/dev/null 2>&1
 runner_rule=/etc/sudoers.d/runner
 runner_mode=
+opt_mode=
 poison=
 cleanup() {
   status=$?
@@ -25,9 +26,16 @@ cleanup() {
   rm -f -- "$rule" "$fixture"
   userdel "$owner"
   rm -rf -- "$root" "$data" "$iolog"
+  if [[ -n $opt_mode ]]; then chmod "$opt_mode" /opt; fi
   exit "$status"
 }
 trap cleanup EXIT
+# GitHub's disposable image also ships /opt mode 0777. The production
+# helper must reject this ancestor; make this test's fixed executable
+# safe before creating it or authorizing it, and restore the fixture.
+[[ -d /opt && ! -L /opt && $(stat -c '%u:%g' /opt) == 0:0 ]]
+opt_mode=$(stat -c '%a' /opt)
+chmod 0755 /opt
 # The hosted runner image has shipped this file as 0644. Correct that
 # pre-existing fixture defect only on this disposable VM; do not relax
 # visudo's ownership/mode checks or alter its policy.
