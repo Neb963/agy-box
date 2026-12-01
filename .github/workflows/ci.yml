@@ -98,6 +98,13 @@ jobs:
           persist-credentials: false
       - name: Capture public payloads without account credentials
         run: python3 tests/probes/public_capture.py
+      - name: Validate current public feed with production adapter
+        run: |
+          python3 - <<'PY'
+          from agybox.relay import parse_catalog, download_catalog
+          result = parse_catalog(download_catalog())
+          print(f'PASS: production public catalog: {len(result.relays)} relays')
+          PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
