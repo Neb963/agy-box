@@ -184,3 +184,26 @@ class StateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StateSidecarTests(unittest.TestCase):
+    def test_unlinked_journal_is_rechecked_without_weakening_other_checks(self):
+        from types import SimpleNamespace
+        from agybox.state import _verify_database_files
+        import stat
+        root = Path("/synthetic-state")
+        valid = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=os.geteuid(), st_nlink=1)
+        transient = SimpleNamespace(st_mode=valid.st_mode, st_uid=valid.st_uid, st_nlink=0)
+        with patch.object(Path, "lstat", side_effect=[valid, transient, FileNotFoundError(), FileNotFoundError(), FileNotFoundError()]):
+            _verify_database_files(root)
+        with patch.object(Path, "lstat", return_value=transient):
+            with self.assertRaises(ManagerError) as cm:
+                _verify_database_files(root)
+            self.assertEqual(cm.exception.code, "UNSAFE_STATE")
+        with patch.object(Path, "lstat", side_effect=[valid] + [transient]*8):
+            with self.assertRaises(ManagerError):
+                _verify_database_files(root)
+        unsafe = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_uid=valid.st_uid, st_nlink=0)
+        with patch.object(Path, "lstat", side_effect=[valid, unsafe]):
+            with self.assertRaises(ManagerError):
+                _verify_database_files(root)

@@ -90,13 +90,24 @@ _NONTERMINAL = "('intent','active','recovery_required')"
 
 def _verify_database_files(root: Path) -> None:
     for name in ("state.sqlite", "state.sqlite-journal", "state.sqlite-wal", "state.sqlite-shm"):
-        try:
-            info = (root / name).lstat()
-        except FileNotFoundError:
-            continue
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
-            raise ManagerError("UNSAFE_STATE", "State file ownership, mode or type is invalid.")
+        # A concurrent SQLite transaction can unlink its rollback journal
+        # between pathname lookup and stat; the old regular inode then
+        # reports nlink=0. Retry that specific sidecar observation only.
+        # The manager root is private, and all replacement observations
+        # still require the full ownership/mode/type/link checks.
+        for attempt in range(8):
+            try:
+                info = (root / name).lstat()
+            except FileNotFoundError:
+                break
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600):
+                raise ManagerError("UNSAFE_STATE", "State file ownership, mode or type is invalid.")
+            if info.st_nlink == 1:
+                break
+            if name != "state.sqlite" and info.st_nlink == 0 and attempt < 7:
+                continue
+            raise ManagerError("UNSAFE_STATE", "State file link count is invalid.")
 
 
 class State:
