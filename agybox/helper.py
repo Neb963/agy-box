@@ -16,7 +16,7 @@ ROOT = Path("/var/lib/agy-box")
 
 
 def parse(argv: list[str]) -> tuple[str, str | None]:
-    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile", "browse"):
+    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile", "browse", "startup"):
         return argv[0], None
     if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover", "conversations", "history", "agy-version"):
         return argv[0], box_id(argv[1])
@@ -48,6 +48,8 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
         from .fileops import history
         return history(ROOT, state, value)
     if command == "submit" and value is None:
+        from .startup import require_ready
+        require_ready(state)
         raw = sys.stdin.buffer.read(65537)
         if len(raw) > 65536:
             raise ManagerError("INVALID_ARGUMENT", "Worker request exceeds input bound.")
@@ -69,6 +71,9 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
         except (ValueError, UnicodeError):
             raise ManagerError("INVALID_ARGUMENT", "Invalid distribution policy.") from None
         return submit_pending(ROOT, state, policy)
+    if command == "startup" and value is None:
+        from .startup import run
+        return run(ROOT, state)
     if command == "reconcile" and value is None:
         return supervisor.reconcile(ROOT, state)
     if command == "operation-status" and value is not None:

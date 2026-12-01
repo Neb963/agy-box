@@ -14,6 +14,8 @@ on:
       - '.dockerignore'
       - 'container/**'
       - 'install.sh'
+      - 'install.py'
+      - 'scripts/**'
   pull_request:
     paths:
       - '.github/workflows/ci.yml'
@@ -27,6 +29,8 @@ on:
       - '.dockerignore'
       - 'container/**'
       - 'install.sh'
+      - 'install.py'
+      - 'scripts/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -43,7 +47,10 @@ jobs:
           echo "Commit: $GITHUB_SHA"
           python3 --version
           for script in tests/probes/*.sh tests/integration/*.sh; do bash -n "$script"; done
-          python3 -m compileall -q agybox container tests/unit tests/integration bin/agy-box-helper bin/agy-box-worker bin/agy-box
+          python3 -m compileall -q agybox container tests/unit tests/integration bin/agy-box-helper bin/agy-box-worker bin/agy-box install.py scripts
+          bash -n install.sh
+          python3 scripts/build_release.py "$GITHUB_SHA" "/tmp/agy-box-$GITHUB_SHA.tar.gz"
+          (cd /tmp && sha256sum -c "agy-box-$GITHUB_SHA.tar.gz.sha256")
           python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
           python3 -m compileall -q tests/probes
           python3 -m unittest discover -s tests/probes -p 'test_*.py' -v

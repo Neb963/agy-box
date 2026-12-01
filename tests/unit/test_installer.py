@@ -1,0 +1,38 @@
+import importlib.util
+import hashlib
+import json
+from pathlib import Path
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("installer", Path(__file__).resolve().parents[2] / "install.py")
+installer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(installer)
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_manifest_blocks_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            files = {name: "a"*64 for name in installer.FILES}
+            files.update({"agybox/__init__.py": "a"*64, "agybox/helper.py": "a"*64,
+                          "agybox/gui.py": "a"*64, "agybox/worker.py": "a"*64, "../escape": "a"*64})
+            (base / "release.json").write_text(json.dumps({"version": "b"*40, "files": files}))
+            with self.assertRaises(installer.InstallError):
+                installer.manifest(base)
+
+    def test_unsupported_host_rejected_before_setup(self):
+        with patch.object(installer.platform, "freedesktop_os_release", return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}):
+            with self.assertRaisesRegex(installer.InstallError, "Unsupported host"):
+                installer.platform_preflight()
+
+    def test_staging_detects_checksum_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            (source / "install.sh").write_text("modified")
+            with self.assertRaisesRegex(installer.InstallError, "checksum mismatch"):
+                installer.stage_release(source, root / "stage", {"install.sh": "a"*64}, b"{}")

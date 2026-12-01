@@ -264,7 +264,7 @@ class Window(Gtk.ApplicationWindow):
         self.show_all()
         self.update_selected()
         if schedule:
-            self.request(lambda: self.transport("reconcile"), lambda r: self.refresh())
+            self.request(lambda: self.transport("startup"), lambda r: self.refresh())
             GLib.timeout_add_seconds(2, self.refresh)
 
     def make_files(self):
