@@ -361,6 +361,19 @@ class WorkerIntegration(unittest.TestCase):
             forbidden = root / "forbidden"
             forbidden.write_text("root-only canary")
             forbidden.chmod(0o600)
+            # Isolate the actual owner subprocess from Docker/parser/commit.
+            # This fixture has the same inaccessible ancestor as a real exchange.
+            from agybox.host_transfer import _io, _exchange, _seal
+            import_probe = DATA / ("owner-probe-" + new_id())
+            import_probe.mkdir(mode=0o700)
+            exchange = _exchange(import_probe)
+            request = {"mode": "import", "scope": "files", "path": str(source),
+                       "operation": new_id()}
+            fingerprint = _io(request, exchange)["fingerprint"]
+            _seal(exchange)
+            self.assertEqual((exchange / "payload").read_bytes(), source.read_bytes())
+            self.assertEqual((exchange / "payload").stat().st_uid, owner.pw_uid)
+            self.assertEqual(len(fingerprint), 64)
             policy = {"box": box.id, "confirmed": True, "leave_stopped": True}
             def import_file(path, name):
                 return self.submit("import", dict(policy, scope="files", host=str(path), target=name, replace=False))

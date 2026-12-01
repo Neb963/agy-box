@@ -26,3 +26,5 @@ Record concrete mistakes, blockers and reproducible lessons here as they arise. 
 - Keep parser launch intent in SQLite's operation payload, not a separate on-disk intent marker: SPEC §8.2 requires one durable journal authority.
 
 - UID-dropped non-dumpable workers may deny same-UID subprocess access to /proc/<parent>/fd. Reproduce with PR_SET_DUMPABLE=0; local rsync succeeds using inherited pinned descriptor pairs and /proc/self/fd. Never change dumpability to make transfer work.
+
+- Owner transfer regression persisted with inherited rsync operands on hosted rsync 3.2.8 despite local rsync 3.4.1 success. An established alternate local copy tool (GNU cp) at the owner-only boundary avoids depending on rsync's inaccessible-ancestor handling; verify the same safe metadata/content fingerprint and never broaden host path access. Exact-host behavior must be confirmed by CI, not inferred from a newer local tool.
