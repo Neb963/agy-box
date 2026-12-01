@@ -1,7 +1,7 @@
 # The immutable base digest was exercised by P0 compatibility CI.
 FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 LABEL io.agy-box.image="true"
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Update::Error-Mode=any update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends \
       ca-certificates curl git gh tmux python3 python3-venv python3-pip \
       nodejs npm build-essential pkg-config sudo dbus python3-dbus \
       gnome-keyring libsecret-tools iproute2 procps \

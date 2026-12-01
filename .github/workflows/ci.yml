@@ -88,8 +88,8 @@ jobs:
         run: docker build --tag "agy-box-ci:$GITHUB_SHA" .
       - name: Install disposable network test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends iproute2 wireguard-tools nftables tcpdump rsync
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Update::Error-Mode=any update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends iproute2 wireguard-tools nftables tcpdump rsync
       - name: Real isolated Docker lifecycle, package and resource tests
         run: |
           export AGYBOX_CI_IMAGE="$(docker image inspect --format '{{.Id}}' "agy-box-ci:$GITHUB_SHA")"
@@ -125,8 +125,8 @@ jobs:
           persist-credentials: false
       - name: Verify real local rsync and filesystem failure behavior
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rsync
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Update::Error-Mode=any update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends rsync
           sudo --preserve-env=GITHUB_ACTIONS python3 -m unittest discover -s tests/integration -p 'test_storage_ci.py' -v
           sudo --preserve-env=GITHUB_ACTIONS python3 -m unittest discover -s tests/integration -p 'test_transaction_ci.py' -v
           sudo --preserve-env=GITHUB_ACTIONS python3 -m unittest discover -s tests/integration -p 'test_credentials_ci.py' -v
@@ -140,8 +140,8 @@ jobs:
           persist-credentials: false
       - name: Install runner probe dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends iproute2 wireguard-tools nftables python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 xvfb xauth
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Update::Error-Mode=any update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends iproute2 wireguard-tools nftables python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 xvfb xauth
       - name: Probe actual Linux primitives
         run: bash tests/probes/runner.sh
       - name: Native GTK/VTE desktop widget smoke
@@ -198,8 +198,8 @@ jobs:
           path: ${{ runner.temp }}/agy-staged
       - name: Install guest probe tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils acl
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o APT::Update::Error-Mode=any update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils acl
       - name: Verify and boot actual Fedora 43 cloud image
         run: bash tests/probes/fedora_vm.sh "$RUNNER_TEMP/agy-staged"
 
