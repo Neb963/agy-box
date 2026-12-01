@@ -22,6 +22,8 @@ def installed_image():
     try:
         info = path.lstat()
     except FileNotFoundError:
+        if (RELEASE / "release.json").exists():
+            raise ManagerError("IMAGE_MISSING", "The installed release image metadata is missing; reinstall the trusted release.") from None
         # Installed integration fixtures predating versioned release
         # packaging already have an explicit registered synthetic image.
         return None

@@ -281,7 +281,7 @@ def stage_release(source, destination, files, raw):
         fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         try:
             info = os.fstat(fd)
-            require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 4 * 1024 * 1024,
+            require(stat.S_ISREG(info.st_mode) and 0 <= info.st_size <= 4 * 1024 * 1024,
                     "Invalid release file: " + name)
             with os.fdopen(fd, "rb", closefd=False) as stream:
                 raw_file = stream.read(4 * 1024 * 1024 + 1)

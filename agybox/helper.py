@@ -25,6 +25,9 @@ def parse(argv: list[str]) -> tuple[str, str | None]:
 
 def dispatch(state: State, command: str, value: str | None) -> dict:
     from . import supervisor
+    if command in ("submit", "distribute-github", "import-device"):
+        from .startup import require_ready
+        require_ready(state)
     if command == "browse" and value is None:
         from .browser import files
         raw = sys.stdin.buffer.read(16385)
@@ -48,8 +51,6 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
         from .fileops import history
         return history(ROOT, state, value)
     if command == "submit" and value is None:
-        from .startup import require_ready
-        require_ready(state)
         raw = sys.stdin.buffer.read(65537)
         if len(raw) > 65536:
             raise ManagerError("INVALID_ARGUMENT", "Worker request exceeds input bound.")
@@ -134,12 +135,16 @@ def main(argv: list[str]) -> int:
                 raise ManagerError("INVALID_ARGUMENT", "Resume requires box, conversation ID and workspace.")
             trusted_parent(ROOT.parent)
             with State.open(ROOT) as state:
+                from .startup import require_ready
+                require_ready(state)
                 return attach(ROOT, state, [argv[1], "agy", argv[3], "normal"], native=conversation_id(argv[2]))
         if argv and argv[0] == "terminal":
             from .terminal import parameters, attach
             parameters(argv[1:])
             trusted_parent(ROOT.parent)
             with State.open(ROOT) as state:
+                from .startup import require_ready
+                require_ready(state)
                 return attach(ROOT, state, argv[1:])
         command, value = parse(argv)
         trusted_parent(ROOT.parent)

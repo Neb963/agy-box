@@ -24,3 +24,5 @@ Record concrete mistakes, blockers and reproducible lessons here as they arise. 
 - A parser Docker create can outlive its client just like a box create. Persist a launch marker before submission and do not clear an ambiguous same-boot absence merely because the host worker is gone.
 
 - Keep parser launch intent in SQLite's operation payload, not a separate on-disk intent marker: SPEC §8.2 requires one durable journal authority.
+
+- UID-dropped non-dumpable workers may deny same-UID subprocess access to /proc/<parent>/fd. Reproduce with PR_SET_DUMPABLE=0; local rsync succeeds using inherited pinned descriptor pairs and /proc/self/fd. Never change dumpability to make transfer work.

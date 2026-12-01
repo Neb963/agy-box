@@ -38,20 +38,20 @@ def _cancelled(cancel: Callable[[], bool] | None) -> None:
         raise ManagerError("CANCELLED", "Cancelled before destination commit.")
 
 
-def _run_copy(source: str, destination: str, cancel: Callable[[], bool] | None, owner=(UID, GID)) -> None:
+def _run_copy(source: str, destination: str, cancel: Callable[[], bool] | None, owner=(UID, GID), *, fds=()) -> None:
     argv = [RSYNC, "-rlptog", "--numeric-ids", f"--chown={owner[0]}:{owner[1]}",
             "--chmod=u-s,g-s,o-t", "--modify-window=-1", "--no-acls", "--no-xattrs",
             "--no-devices", "--no-specials", "--protect-args", "--info=progress2,name0",
             "--", source, destination]
-    _run_rsync(argv, cancel)
+    _run_rsync(argv, cancel, fds=fds)
 
 
-def _run_rsync(argv: list[str], cancel: Callable[[], bool] | None) -> None:
+def _run_rsync(argv: list[str], cancel: Callable[[], bool] | None, *, fds=()) -> None:
     _cancelled(cancel)
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, env=ENV, cwd="/",
-                                close_fds=True, start_new_session=True)
+                                close_fds=True, pass_fds=fds, start_new_session=True)
     except OSError:
         raise ManagerError("COPY_UNAVAILABLE", "Local rsync is unavailable.") from None
     assert proc.stdout is not None
@@ -150,10 +150,14 @@ def copy_stage(source: Root, source_parts: Parts, stage: Root, stage_parts: Part
             raise ManagerError("STAGE_EXISTS", "Stage already exists; reconcile rather than overwrite.")
         # A directory selection denotes its complete root, not a nested
         # directory with the original basename inside the stage slot.
-        source_operand = fd_operand(src_fd, src_name)
+        # A setuid owner worker may be non-dumpable. Accessing its
+        # /proc/<pid>/fd from rsync can fail (and making it dumpable weakens
+        # protection). Inherit exactly the two pinned parent descriptors.
+        source_operand = fd_operand(src_fd, src_name).replace(f"/proc/{os.getpid()}/", "/proc/self/", 1)
+        destination_operand = fd_operand(dst_fd, dst_name).replace(f"/proc/{os.getpid()}/", "/proc/self/", 1)
         if before.identity.kind == "directory":
             source_operand += "/"
-        _run_copy(source_operand, fd_operand(dst_fd, dst_name), cancel, owner)
+        _run_copy(source_operand, destination_operand, cancel, owner, fds=tuple(sorted({src_fd, dst_fd})))
         os.fsync(dst_fd)
     if scan_tree(source, source_parts).fingerprint != before.fingerprint:
         raise ManagerError("SOURCE_CHANGED", "Source changed during copy; destination was not committed.")
