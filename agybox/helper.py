@@ -16,7 +16,7 @@ ROOT = Path("/var/lib/agy-box")
 
 
 def parse(argv: list[str]) -> tuple[str, str | None]:
-    if len(argv) == 1 and argv[0] in ("status", "list", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile"):
+    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile"):
         return argv[0], None
     if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover"):
         return argv[0], box_id(argv[1])
@@ -77,14 +77,25 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
         return {"schema_version": SCHEMA_VERSION, "pending_operations": state.pending_count()}
     if command == "list" and value is None:
         return {"boxes": [asdict(box) for box in state.boxes()]}
+    if command == "overview" and value is None:
+        return {"boxes": [_box_view(state, box) for box in state.boxes()]}
     if command == "box-status" and value is not None:
-        box = state.get_box(value)
-        from .network_lifecycle import offline_record
-        row = state.connection.execute("SELECT observed_utc,relay,status,observed_exit,observed_hostname FROM network_observations WHERE box_id=?", (value,)).fetchone()
-        busy = state.connection.execute("SELECT 1 FROM operation_boxes b JOIN operations o ON o.id=b.operation_id WHERE b.box_id=? AND o.status IN ('intent','active','recovery_required')", (value,)).fetchone()
-        return {"box": asdict(box), "docker_state": inspect_managed(box), "busy": bool(busy),
-                "offline": offline_record(state, box), "observation": dict(row) if row else None}
+        return _box_view(state, state.get_box(value))
     raise ManagerError("INVALID_ARGUMENT", "Unsupported helper operation.")
+
+
+def _box_view(state: State, box) -> dict:
+    from .network_lifecycle import offline_record
+    row = state.connection.execute("SELECT observed_utc,relay,status,observed_exit,observed_hostname FROM network_observations WHERE box_id=?", (box.id,)).fetchone()
+    busy = state.connection.execute("SELECT o.status FROM operation_boxes b JOIN operations o ON o.id=b.operation_id WHERE b.box_id=? AND o.status IN ('intent','active','recovery_required') ORDER BY o.status='recovery_required' DESC LIMIT 1", (box.id,)).fetchone()
+    try:
+        runtime = inspect_managed(box)
+        error = None
+    except ManagerError as failure:
+        runtime, error = "unknown", failure.code
+    return {"box": asdict(box), "docker_state": runtime, "error": error, "busy": bool(busy),
+            "operation_state": busy[0] if busy else None,
+            "offline": offline_record(state, box), "observation": dict(row) if row else None}
 
 
 def main(argv: list[str]) -> int:

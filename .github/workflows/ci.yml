@@ -43,7 +43,7 @@ jobs:
           echo "Commit: $GITHUB_SHA"
           python3 --version
           for script in tests/probes/*.sh tests/integration/*.sh; do bash -n "$script"; done
-          python3 -m compileall -q agybox container tests/unit tests/integration bin/agy-box-helper
+          python3 -m compileall -q agybox container tests/unit tests/integration bin/agy-box-helper bin/agy-box-worker bin/agy-box
           python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
           python3 -m compileall -q tests/probes
           python3 -m unittest discover -s tests/probes -p 'test_*.py' -v
@@ -107,6 +107,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends iproute2 wireguard-tools nftables python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 xvfb xauth
       - name: Probe actual Linux primitives
         run: bash tests/probes/runner.sh
+      - name: Native GTK/VTE desktop widget smoke
+        run: xvfb-run -a /usr/bin/python3 -m unittest discover -s tests/integration -p 'test_gui_ci.py' -v
       - name: Probe disposable Fedora VM feasibility (no host acceptance claim)
         run: sudo python3 tests/probes/fedora_feasibility.py
   p0-public-api:
