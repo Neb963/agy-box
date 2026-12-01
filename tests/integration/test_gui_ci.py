@@ -120,3 +120,46 @@ class GuiTests(unittest.TestCase):
             self.assertIn("1 need recovery", w.operation_notice.get_text())
         finally:
             w.destroy()
+
+    def test_metadata_views_load_only_when_visible(self):
+        app = Gtk.Application(application_id="io.agybox.TestVisibleViews")
+        app.register(None)
+        calls = []
+        a, b = new_id(), new_id()
+        def transport(command, *args, data=None):
+            calls.append((command, data["box"] if data is not None else args[0]))
+            if command == "browse":
+                return {"box": data["box"], "path": data["path"], "entries": []}
+            if command == "conversations":
+                return {"box": args[0], "conversations": [], "handoffs": []}
+            raise AssertionError(command)
+        w = Window(app, transport=transport, schedule=False)
+        def row(value):
+            return {"box": {"id": value, "name": value[:8], "relay": "se-sto-wg-001"},
+                    "busy": False, "docker_state": "running", "offline": True, "observation": None}
+        try:
+            with patch.object(w, "request", side_effect=lambda fn, done, **kw: done(fn())):
+                w.accept_overview([row(a), row(b)], [])
+                w.set_selection(b)
+                self.assertEqual(w.views.get_visible_child_name(), "terminal")
+                self.assertEqual(calls, [])
+                self.assertFalse(w.files.left.loaded)
+                self.assertFalse(w.conversations.loaded)
+                w.views.set_visible_child_name("files")
+                self.assertEqual(calls, [("browse", b), ("browse", a)])
+                self.assertTrue(w.files.left.loaded and w.files.right.loaded)
+                calls.clear()
+                w.views.set_visible_child_name("conversations")
+                self.assertEqual(calls, [("conversations", b)])
+                self.assertTrue(w.conversations.loaded)
+                calls.clear()
+                w.set_selection(a)
+                self.assertEqual(calls, [("conversations", a)])
+                calls.clear()
+                w.views.set_visible_child_name("terminal")
+                w.set_selection(b)
+                self.assertEqual(calls, [])
+                w.views.set_visible_child_name("files")
+                self.assertEqual(calls, [("browse", b), ("browse", a)])
+        finally:
+            w.destroy()

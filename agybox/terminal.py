@@ -5,10 +5,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from .auth import ensure_authentication
 from .errors import ManagerError
-from .locking import box_locks
+from .locking import idle_box_lock
 from .model import box_id, container_id
 from .network_lifecycle import _observe_locked, _resource, _ns, verify_offline
 from .netns import _process_identity, verify_current_namespace
@@ -41,9 +42,10 @@ def attach(root: Path, state: State, args: list[str], *, native: str | None = No
             raise ManagerError("INVALID_ARGUMENT", "Native Resume requires a verified normal session.")
     if not os.isatty(0) or not os.isatty(1):
         raise ManagerError("TERMINAL_REQUIRED", "Attach through a real PTY.")
+    from .diagnostics import emit
+    started = time.monotonic()
     require_daemon_compatible()
-    with box_locks(root / "locks", [value]):
-        state.require_box_idle(value)
+    with idle_box_lock(root / "locks", state, value):
         box = state.get_box(value)
         if inspect_managed(box) != "running":
             raise ManagerError("RUNTIME_STATE", "Start the selected box before attaching.")
@@ -84,12 +86,17 @@ def attach(root: Path, state: State, args: list[str], *, native: str | None = No
             process = subprocess.Popen(command, env=SAFE_ENV, cwd="/", close_fds=True)
         except OSError:
             raise ManagerError("TERMINAL_FAILED", "Could not start the box terminal.") from None
+    emit("helper", "terminal-launch", "success", started=started)
     # Do not hold the box lock for the session lifetime: stop and transfer
     # must remain available. The stable helper's lifetime lock remains held.
     try:
-        return process.wait()
-    except KeyboardInterrupt:
-        return process.wait()
+        try:
+            result = process.wait()
+        except KeyboardInterrupt:
+            result = process.wait()
+        emit("helper", "terminal-exit", "success" if result == 0 else "failed",
+             started=started, exit_status=result)
+        return result
     finally:
         if process.poll() is None:
             process.terminate()

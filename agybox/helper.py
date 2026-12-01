@@ -138,26 +138,33 @@ def _box_view(state: State, box) -> dict:
             "agy_version": cached_version(state, box)}
 
 
+def _terminal_entry(args, *, native=None):
+    from .terminal import attach, parameters
+    from .diagnostics import scope, emit
+    import time
+    value = parameters(args)[0]
+    trusted_parent(ROOT.parent)
+    started = time.monotonic()
+    with scope(ROOT, boxes=(value,)):
+        try:
+            with State.open(ROOT) as state:
+                from .startup import require_ready
+                require_ready(state)
+                return attach(ROOT, state, args, native=native)
+        except ManagerError as error:
+            emit("helper", "terminal-launch", "failed", started=started, code=error.code)
+            raise
+
+
 def main(argv: list[str]) -> int:
     try:
         if argv and argv[0] == "resume":
-            from .terminal import attach
             from .browser import conversation_id
             if len(argv) != 4:
                 raise ManagerError("INVALID_ARGUMENT", "Resume requires box, conversation ID and workspace.")
-            trusted_parent(ROOT.parent)
-            with State.open(ROOT) as state:
-                from .startup import require_ready
-                require_ready(state)
-                return attach(ROOT, state, [argv[1], "agy", argv[3], "normal"], native=conversation_id(argv[2]))
+            return _terminal_entry([argv[1], "agy", argv[3], "normal"], native=conversation_id(argv[2]))
         if argv and argv[0] == "terminal":
-            from .terminal import parameters, attach
-            parameters(argv[1:])
-            trusted_parent(ROOT.parent)
-            with State.open(ROOT) as state:
-                from .startup import require_ready
-                require_ready(state)
-                return attach(ROOT, state, argv[1:])
+            return _terminal_entry(argv[1:])
         command, value = parse(argv)
         trusted_parent(ROOT.parent)
         import time

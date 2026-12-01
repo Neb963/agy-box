@@ -96,6 +96,12 @@ def prepare():
         print('Synthetic installed GUI timeout tail:', repr((error.stdout or b'')[-2048:]), flush=True)
         raise
     print(gui.stdout[-8192:], flush=True)
+    from agybox.diagnostics import recent
+    events, warning = recent(ci.DATA)
+    terminal_events = [event for event in events
+                       if event["event"] in ("terminal-launch", "terminal-exit") and a.id in event["boxes"]]
+    print("Installed GUI terminal diagnostics:", json.dumps(terminal_events[-8:]), flush=True)
+    print("Diagnostic warning:", warning, flush=True)
     if gui.returncode:
         print('Synthetic installed GUI stderr:', repr(gui.stderr[-2048:]), flush=True)
         raise AssertionError(f'Installed GUI failed: exit={gui.returncode}')

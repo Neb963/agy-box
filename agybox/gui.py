@@ -279,6 +279,7 @@ class Window(Gtk.ApplicationWindow):
         self.views.add_titled(self.files, "files", "Files")
         self.views.add_titled(self.conversations, "conversations", "Conversations")
         self.views.set_visible_child_name("terminal")
+        self.views.connect("notify::visible-child-name", self.refresh_visible_view)
         self.operation_dialog = None
         self.operation_store = None
         self.show_all()
@@ -288,6 +289,16 @@ class Window(Gtk.ApplicationWindow):
             GLib.timeout_add_seconds(2, self.refresh)
             GLib.timeout_add_seconds(60, self.refresh_space)
             GLib.timeout_add_seconds(3600, self.refresh_catalog)
+
+    def refresh_visible_view(self, *_):
+        # Hidden metadata views must not take locks while a terminal opens.
+        # Entering a view refreshes its current selection, not a stale cache.
+        visible = self.views.get_visible_child_name()
+        if visible == "files":
+            self.files.left.refresh()
+            self.files.right.refresh()
+        elif visible == "conversations":
+            self.conversations.refresh()
 
     def startup(self):
         if self.starting:
@@ -486,12 +497,9 @@ class Window(Gtk.ApplicationWindow):
             self.sidebar.select_row(chosen)
             self.sidebar.handler_unblock_by_func(self.select)
             self.sidebar.show_all()
-            self.set_selection(chosen.identifier if chosen else None)
+            self.set_selection(chosen.identifier if chosen else None, synchronize_views=True)
         else:
             self.update_selected()
-        if signature != old_signature:
-            self.files.select_box(self.selected)
-            self.conversations.select_box(self.selected)
         for identifier in list(self.terminals):
             if identifier not in new:
                 self.terminals[identifier].destroy()
@@ -502,13 +510,14 @@ class Window(Gtk.ApplicationWindow):
     def select(self, _, row):
         self.set_selection(row.identifier if row else None)
 
-    def set_selection(self, identifier):
-        if identifier != self.selected:
+    def set_selection(self, identifier, *, synchronize_views=False):
+        changed = identifier != self.selected
+        if changed:
             self.serial += 1
             self.selected = identifier
-            for pane in (self.files, self.conversations):
-                if hasattr(pane, "select_box"):
-                    pane.select_box(identifier)
+        if changed or synchronize_views:
+            self.files.select_box(identifier)
+            self.conversations.select_box(identifier)
         if identifier in self.rows:
             if identifier not in self.terminals:
                 view = TerminalView(self, identifier)

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import stat
 import threading
+import time
 from typing import Iterator
 
 from .errors import ManagerError
@@ -44,7 +45,7 @@ def trusted_parent(path: Path) -> None:
 
 
 @contextmanager
-def lock_file(path: Path, *, shared: bool = False, lifetime: bool = False) -> Iterator[None]:
+def lock_file(path: Path, *, shared: bool = False, lifetime: bool = False, wait: float = 0.0) -> Iterator[None]:
     # Root-only lock parents are validated by callers. A lifetime lock is
     # preinstalled, root-owned, 0644, and must never be recreated here.
     flags = os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -61,12 +62,20 @@ def lock_file(path: Path, *, shared: bool = False, lifetime: bool = False) -> It
                 or info.st_gid != (0 if lifetime else os.getegid())
                 or stat.S_IMODE(info.st_mode) != expected_mode or info.st_nlink != 1):
             raise ManagerError("UNSAFE_LOCK", "Managed lock has invalid ownership or mode.")
-        try:
-            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
-        except BlockingIOError:
-            if lifetime:
-                raise ManagerError("UPDATE_BUSY", "Update in progress; retry after activation.") from None
-            raise ManagerError("BOX_BUSY", "Another operation holds the lock; retry.") from None
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if lifetime:
+                    raise ManagerError("UPDATE_BUSY", "Update in progress; retry after activation.") from None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    message = ("Manager admission lock is busy; retry." if path.name == "admission.lock"
+                               else "Another operation holds the lock; retry.")
+                    raise ManagerError("BOX_BUSY", message) from None
+                time.sleep(min(0.1, remaining))
         yield
     finally:
         os.close(fd)
@@ -97,6 +106,31 @@ def box_locks(directory: Path, ids: list[str]) -> Iterator[None]:
 
 
 @contextmanager
+def idle_box_lock(directory: Path, state, value: str, *, timeout: float = 15.0) -> Iterator[None]:
+    """Bound short contention for metadata reads and initial terminal attachment.
+
+    Never retry a durable operation conflict or the protected operation body.
+    Retain the same exclusive inode and recheck durable state after acquiring it.
+    Mutating workers and the upgrade/admission locks remain nonblocking.
+    """
+    deadline = time.monotonic() + timeout
+    with ExitStack() as stack:
+        while True:
+            state.require_box_idle(value)
+            try:
+                stack.enter_context(box_locks(directory, [value]))
+            except ManagerError as error:
+                remaining = deadline - time.monotonic()
+                if error.code != "BOX_BUSY" or remaining <= 0:
+                    raise
+                time.sleep(min(0.1, remaining))
+            else:
+                break
+        state.require_box_idle(value)
+        yield
+
+
+@contextmanager
 def worker_lock_scope(directory: Path, ids: list[str]) -> Iterator[None]:
     """Only a supervising worker may borrow its already-held lock subset."""
     with box_locks(directory, ids):
@@ -109,7 +143,7 @@ def worker_lock_scope(directory: Path, ids: list[str]) -> Iterator[None]:
 
 
 @contextmanager
-def admission_lock(directory: Path) -> Iterator[None]:
+def admission_lock(directory: Path, *, wait: float = 0.0) -> Iterator[None]:
     private_dir(directory)
-    with lock_file(directory / "admission.lock"):
+    with lock_file(directory / "admission.lock", wait=wait):
         yield

@@ -9,6 +9,7 @@ class ConversationsView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=7)
         self.window, self.identifier, self.serial = window, None, 0
         self.rows = {}
+        self.loaded = False
         bar = Gtk.Box(spacing=6)
         self.pack_start(bar, False, False, 0)
         button("Refresh", lambda _: self.refresh(), bar)
@@ -48,14 +49,16 @@ class ConversationsView(Gtk.Box):
     def refresh(self):
         self.serial += 1
         token, identifier = self.serial, self.identifier
+        self.loaded = False
         self.rows.clear()
         self.store.clear()
         self.handoffs.remove_all()
         self.handoff_names.clear()
-        if not identifier:
+        if not identifier or self.window.views.get_visible_child_name() != "conversations":
             return
         def done(result):
-            if token != self.serial or result["box"] != self.identifier:
+            if (self.window.views.get_visible_child_name() != "conversations"
+                    or token != self.serial or result["box"] != self.identifier):
                 return
             for item in result["conversations"]:
                 value = item["id"]
@@ -69,8 +72,9 @@ class ConversationsView(Gtk.Box):
                 self.handoffs.append(key, visible(name))
             if result["handoffs"]:
                 self.handoffs.set_active(0)
+            self.loaded = True
         def failed(error):
-            if token == self.serial:
+            if token == self.serial and self.window.views.get_visible_child_name() == "conversations":
                 self.window.notice(error.message)
         self.window.request(lambda: self.window.transport("conversations", identifier), done, error=failed)
 
