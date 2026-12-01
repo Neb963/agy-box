@@ -442,3 +442,31 @@ def release_namespace(namespace: Namespace) -> None:
             or info.st_nlink != 1 or info.st_size != 0):
         raise ManagerError("RECOVERY_REQUIRED", "Unexpected namespace mount backing file; preserve it.")
     namespace.path.unlink()
+
+
+def isolated_identity(box: Box) -> tuple[str, int]:
+    """Read the actual pinned process namespace, without creating a handle."""
+    verify_unmapped_user_namespace(box)
+    pid = _json_inspect(box, "{{json .State.Pid}}")
+    started = _process_identity(box, pid)
+    fd = os.open(f"/proc/{pid}/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        host = Path("/proc/self/ns/net").stat()
+        if (info.st_dev, info.st_ino) == (host.st_dev, host.st_ino):
+            raise ManagerError("NETWORK_UNSAFE", "Box shares the host network namespace.")
+        prefix = [NSENTER, "--net=" + f"/proc/{os.getpid()}/fd/{fd}", "--", IP, "-j"]
+        links = _json(_run([*prefix, "link", "show"]))
+        routes4 = _json(_run([*prefix, "-4", "route", "show", "table", "main"]))
+        routes6 = _json(_run([*prefix, "-6", "route", "show", "table", "main"]))
+        if (not isinstance(links, list) or {item.get("ifname") for item in links} != {"lo"}
+                or routes4 or routes6):
+            raise ManagerError("NETWORK_UNSAFE", "Offline box has unexpected interfaces or routes.")
+        current = Path(f"/proc/{pid}/ns/net").stat()
+        if ((current.st_dev, current.st_ino) != (info.st_dev, info.st_ino)
+                or _json_inspect(box, "{{json .State.Pid}}") != pid
+                or _process_identity(box, pid) != started or inspect_managed(box) != "running"):
+            raise ManagerError("RUNTIME_CHANGED", "Offline container changed during verification.")
+        return started, info.st_ino
+    finally:
+        os.close(fd)

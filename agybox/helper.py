@@ -79,12 +79,22 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
         return {"boxes": [asdict(box) for box in state.boxes()]}
     if command == "box-status" and value is not None:
         box = state.get_box(value)
-        return {"box": asdict(box), "docker_state": inspect_managed(box)}
+        from .network_lifecycle import offline_record
+        row = state.connection.execute("SELECT observed_utc,relay,status,observed_exit,observed_hostname FROM network_observations WHERE box_id=?", (value,)).fetchone()
+        busy = state.connection.execute("SELECT 1 FROM operation_boxes b JOIN operations o ON o.id=b.operation_id WHERE b.box_id=? AND o.status IN ('intent','active','recovery_required')", (value,)).fetchone()
+        return {"box": asdict(box), "docker_state": inspect_managed(box), "busy": bool(busy),
+                "offline": offline_record(state, box), "observation": dict(row) if row else None}
     raise ManagerError("INVALID_ARGUMENT", "Unsupported helper operation.")
 
 
 def main(argv: list[str]) -> int:
     try:
+        if argv and argv[0] == "terminal":
+            from .terminal import parameters, attach
+            parameters(argv[1:])
+            trusted_parent(ROOT.parent)
+            with State.open(ROOT) as state:
+                return attach(ROOT, state, argv[1:])
         command, value = parse(argv)
         trusted_parent(ROOT.parent)
         with State.open(ROOT) as state:

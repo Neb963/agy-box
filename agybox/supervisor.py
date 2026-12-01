@@ -66,7 +66,7 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
                 or type(p["confirmed"]) is not bool or type(p["leave_stopped"]) is not bool):
             raise ManagerError("INVALID_ARGUMENT", "Invalid credential copy policy.")
         return command, [box_id(p["box"])], dict(p)
-    if command in ("start", "stop", "reconnect", "retry-create"):
+    if command in ("start", "offline-start", "observe", "stop", "reconnect", "retry-create"):
         if set(p) != {"box"}:
             raise ManagerError("INVALID_ARGUMENT", "Expected a box ID.")
         return command, [box_id(p["box"])], dict(p)
@@ -241,7 +241,7 @@ def recover(data: Path, state: State, operation: str) -> dict:
                             _teardown(data, state, box)
                             with transaction_roots(data, box, child["id"], recovery=True) as roots:
                                 recover_files(state, child["id"], roots)
-                        elif child["kind"] in ("start", "stop", "reconnect", "switch-relay"):
+                        elif child["kind"] in ("start", "offline-start", "observe", "stop", "reconnect", "switch-relay"):
                             for value in affected:
                                 box = state.get_box(value)
                                 _teardown(data, state, box)

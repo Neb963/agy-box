@@ -22,7 +22,8 @@ from .locking import admission_lock, box_locks
 from .model import Box, box_id, container_id, relay_hostname
 from .netns import (Namespace, apply_firewall, configure_tunnel, device_public_key,
                     firewall_digest, host_addresses, host_links, pin_namespace,
-                    recent_handshake, release_namespace, remove_tunnel, verify_tunnel, verify_current_namespace)
+                    recent_handshake, release_namespace, remove_tunnel, verify_tunnel, verify_current_namespace,
+                    isolated_identity)
 from .relay import Catalog, Observation, Relay, catalog_status, key32, observe_connection
 from .resolver import replace_resolver
 from .runtime import (_docker_output, inspect_managed, require_daemon_compatible,
@@ -203,6 +204,7 @@ def _teardown(root: Path, state: State, box: Box) -> None:
         state.connection.execute("DELETE FROM network_resources WHERE box_id=?", (box.id,))
         state.connection.execute("DELETE FROM relay_reservations WHERE box_id=?", (box.id,))
         state.connection.execute("DELETE FROM runtime_reservations WHERE box_id=?", (box.id,))
+        state.connection.execute("DELETE FROM settings WHERE key=?", ("offline:" + box.id,))
 
 
 def _finish_failed(root: Path, state: State, box: Box, operation: str,
@@ -346,6 +348,12 @@ def _observe_locked(root: Path, state: State, box: Box) -> Observation:
     row = _resource(state, box)
     if status != "running":
         return Observation("Unknown")
+    if not row and offline_record(state, box):
+        try:
+            verify_offline(root, state, box)
+        except (ManagerError, OSError):
+            _stop_locked(root, state, box)
+        return Observation("Offline")
     if not row or row["phase"] != "configured" or row["boot_id"] != _boot_id():
         _stop_locked(root, state, box)
         return Observation("Offline")
@@ -379,3 +387,67 @@ def observe_box(root: Path, state: State, value: str) -> Observation:
     with box_locks(root / "locks", [value]):
         state.require_box_idle(value)
         return _observe_locked(root, state, state.get_box(value))
+
+
+def offline_record(state: State, box: Box) -> bool:
+    row = state.connection.execute("SELECT value FROM settings WHERE key=?", ("offline:" + box.id,)).fetchone()
+    return bool(row and row[0] == box.container + ":" + _boot_id()) if box.container else False
+
+
+def verify_offline(root: Path, state: State, box: Box) -> tuple[str, int]:
+    from .runtime import verify_config, verify_mount_contexts
+    if (not offline_record(state, box) or _resource(state, box)
+            or state.connection.execute("SELECT 1 FROM relay_reservations WHERE box_id=?", (box.id,)).fetchone()
+            or not state.connection.execute("SELECT 1 FROM runtime_reservations WHERE box_id=?", (box.id,)).fetchone()):
+        raise ManagerError("NETWORK_UNSAFE", "No verified explicit offline start for this container.")
+    verify_config(root, box)
+    verify_mount_contexts(root, box, running=True)
+    return isolated_identity(box)
+
+
+def offline_start(root: Path, state: State, value: str) -> dict:
+    """Explicit shell-only recovery path; never activates a tunnel."""
+    require_daemon_compatible()
+    with box_locks(root / "locks", [value]):
+        state.require_box_idle(value)
+        box = state.get_box(value)
+        if inspect_managed(box) == "running" and offline_record(state, box):
+            verify_offline(root, state, box)
+        else:
+            if inspect_managed(box) not in STOPPED:
+                raise ManagerError("RUNTIME_STATE", "Stop the box before requesting offline start.")
+            for other in state.boxes():
+                if (other.id != box.id and other.container and inspect_managed(other) == "running"
+                        and not state.connection.execute("SELECT 1 FROM runtime_reservations WHERE box_id=?", (other.id,)).fetchone()):
+                    raise ManagerError("RECOVERY_REQUIRED", "A running box has no memory reservation.")
+            total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+            with admission_lock(root / "locks"), state.transaction():
+                if (_resource(state, box) or state.connection.execute(
+                        "SELECT 1 FROM runtime_reservations WHERE box_id=?", (value,)).fetchone()
+                        or state.connection.execute("SELECT 1 FROM relay_reservations WHERE box_id=?", (value,)).fetchone()):
+                    raise ManagerError("RECOVERY_REQUIRED", "Previous runtime resources need reconciliation.")
+                limits = [r[0] * MIB for r in state.connection.execute("SELECT memory_mib FROM runtime_reservations")]
+                require_memory_admission(total, limits, box.memory_mib * MIB)
+                operation = record_intent(state, "offline-start", [value], {})
+                state.connection.execute("INSERT INTO runtime_reservations VALUES (?,?)", (value, box.memory_mib))
+                state.connection.execute("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                         ("offline:" + value, box.container + ":" + _boot_id()))
+                transition(state, operation, "active")
+            try:
+                replace_resolver(root, box, ("127.0.0.1",))
+                start_isolated(root, box)
+                verify_offline(root, state, box)
+            except (ManagerError, OSError):
+                _finish_failed(root, state, box, operation, Observation("Offline"), None)
+                raise
+            with state.transaction():
+                _store_observation(state, box, Observation("Offline"))
+                transition(state, operation, "committed")
+        try:
+            ensure_authentication(root, box)
+            auth = "ready"
+        except ManagerError as error:
+            if not error.code.startswith("AUTH_"):
+                raise
+            auth = error.code
+        return {"docker_state": "running", "observation": {"status": "Offline"}, "authentication": auth}

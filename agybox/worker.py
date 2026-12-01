@@ -51,6 +51,10 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
         return rebuild_box(data, state, p["box"], image(state), confirmed=p["confirmed"])
     if command == "start":
         return asdict(network.start_box(data, state, p["box"]))
+    if command == "offline-start":
+        return network.offline_start(data, state, p["box"])
+    if command == "observe":
+        return asdict(network.observe_box(data, state, p["box"]))
     if command == "stop":
         return {"operation": network.stop_box(data, state, p["box"])}
     if command == "reconnect":
