@@ -8,3 +8,5 @@
 
 - Owner UID transfers use GNU cp with pinned directory FDs and manifest verification; root-managed transfers retain rsync. Real installed worker evidence is in 46645471349.
 - Full Fedora installer verification is distinct from earlier successful enforcing guest primitive tests. The full candidate archive must pass all eight automated jobs; owner live acceptance is separate and mandatory. See todo.md and docs/owner-acceptance.md.
+
+- Operator expressly requires a fully featured, fully enabled test candidate; preserve legitimate fail-closed safety interlocks. Do not ask for partial operator testing. Candidate embeds the exact CI-tested Ubuntu image; the owner no longer builds it on Fedora. Full CI and authorized local acceptance remain distinct.

@@ -33,3 +33,5 @@ Record concrete mistakes, blockers and reproducible lessons here as they arise. 
 - For native conversation and credential retention, retire a complete protected backup group only when a newer verified group covers the older primary targets. Partial groups remain protected rather than destroying rollback data.
 
 - Fedora Cloud 43-1.6's actual / mode was 0775 in run 46647449597; owner/group were both 0. The earlier group-ownership hypothesis did not explain this failure. Preserve production rejection of writable system ancestors; assert no mutation before hardening only the disposable guest to the approved trust prerequisites. The owner's actual desktop root mode is not inferred from the cloud image.
+
+- Full Fedora job 142647324758 passed package installation then failed local Docker Buildx construction with discarded output; actual BuildKit cause unknown. Bundling the exact tested untagged CI image eliminates host-side build variance and strengthens artifact provenance. Do not conflate a locally rebuilt image with the tested one, and never import a tag-bearing image that can overwrite unrelated local tags.

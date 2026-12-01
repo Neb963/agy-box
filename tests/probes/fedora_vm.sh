@@ -24,11 +24,10 @@ fi
 python3 tests/probes/fedora_feasibility.py
 repo=$(pwd)
 version=$(git rev-parse HEAD)
-python3 scripts/build_release.py "$version" "$tmp/candidate.tar.gz"
-# Second synthetic release uses identical behavior with a distinct release
-# identity and image label; it is never a published candidate.
-next_version=$(printf 'ci-upgrade-%s' "$version" | sha256sum | cut -c1-40)
-python3 scripts/build_release.py "$next_version" "$tmp/upgrade.tar.gz"
+staged=$(realpath "${1:?Specify the exact tested candidate artifact directory}")
+(cd "$staged" && sha256sum -c "agy-box-$version.tar.gz.sha256")
+candidate="$staged/agy-box-$version.tar.gz"
+test -s "$candidate"
 cd "$tmp"
 chmod 0700 .
 image=Fedora-Cloud-Base-Generic-43-1.6.x86_64.qcow2
@@ -108,8 +107,7 @@ for attempt in $(seq 1 150); do
   sleep 2
 done
 test -n "$ready" || { echo "Fedora VM SSH readiness timed out" >&2; tail -10 qemu.log; exit 1; }
-ssh_guest 'cat > /tmp/agy-candidate.tar.gz' < candidate.tar.gz
-ssh_guest 'cat > /tmp/agy-upgrade.tar.gz' < upgrade.tar.gz
+ssh_guest 'umask 077; cat > /tmp/agy-candidate.tar.gz' < "$candidate"
 ssh_guest 'cat > /tmp/agy-fedora-install.py' < "$repo/tests/integration/fedora_install_ci.py"
 ssh_guest 'cat > /tmp/pty_driver.py' < "$repo/tests/integration/pty_driver.py"
 ssh_guest 'sudo -n bash -s' <<'GUEST'
@@ -173,7 +171,7 @@ test "$(getenforce)" = Enforcing
 runuser -u fedora -- mkdir -m 0700 /home/fedora/agy-ci
 runuser -u fedora -- mkdir -m 0700 /home/fedora/agy-ci/initial /home/fedora/agy-ci/upgrade
 runuser -u fedora -- tar -xzf /tmp/agy-candidate.tar.gz -C /home/fedora/agy-ci/initial
-runuser -u fedora -- tar -xzf /tmp/agy-upgrade.tar.gz -C /home/fedora/agy-ci/upgrade
+rm -- /tmp/agy-candidate.tar.gz
 python3 -u /tmp/agy-fedora-install.py
 test "$(getenforce)" = Enforcing
 echo "PASS: disposable Fedora installer, enforcing SELinux and Btrfs; not owner KDE acceptance"

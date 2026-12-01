@@ -235,7 +235,11 @@ def main():
     assert not BASE.exists()
     assert not Path("/usr/bin/docker").exists(), "Expected a fresh disposable guest"
     initial, = (SOURCES / "initial").glob("agy-box-*")
-    upgrade, = (SOURCES / "upgrade").glob("agy-box-*")
+    # Test release-only upgrade independently of image identity; both
+    # releases use the exact tested image. Rebuild tests exercise the box
+    # generation change. Do not compile a second image inside the guest.
+    version = hashlib.sha256(("ci-upgrade-" + initial.name).encode()).hexdigest()[:40]
+    upgrade = SOURCES / "upgrade" / ("agy-box-" + version)
     assert initial != upgrade and initial.name != upgrade.name
     # The signed Fedora Cloud 43-1.6 image actually presents / as 0775
     # (run 46647449597). Prove production rejects that writable ancestor
@@ -251,10 +255,11 @@ def main():
         Path("/").chmod(0o755)
         assert Path("/").stat().st_mode & 0o7777 == 0o755
         print("Prepared trusted root directory only inside disposable Fedora guest", flush=True)
+    import shutil
+    shutil.copytree(initial, upgrade, ignore=shutil.ignore_patterns("box-image.tar.gz"))
+    os.link(initial / "box-image.tar.gz", upgrade / "box-image.tar.gz")
     manifest = json.loads((upgrade / "release.json").read_text())
-    recipe = upgrade / "Dockerfile"
-    recipe.write_text(recipe.read_text() + '\nLABEL io.agy-box.ci-revision="synthetic-upgrade"\n')
-    manifest["files"]["Dockerfile"] = digest(recipe)
+    manifest["version"] = version
     (upgrade / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
     install(initial)
     assert active() == "releases/" + initial.name.removeprefix("agy-box-")
@@ -262,6 +267,9 @@ def main():
     assert "docker" not in command("/usr/bin/id", "-nG", OWNER).stdout.split()
     helper("startup")
     a, b, image = runtime_test()
+    assert image == manifest["image"]["id"]
+    assert docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip() == image
+    print("PASS: installed image is byte-identified with the actual Ubuntu CI-tested image", flush=True)
     lock = BASE / "upgrade.lock"
     inode = lock.stat().st_ino
     before = state_data()

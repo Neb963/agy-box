@@ -4,7 +4,7 @@ A personal Linux desktop manager for persistent isolated development boxes. Each
 
 **Status:** implementation and release verification in progress. No production release is approved yet. See [SPEC.md](SPEC.md) for behavior, [PLAN.md](PLAN.md) for phases, and [todo.md](todo.md) for exact CI and acceptance evidence.
 
-A candidate archive contains the installer, versioned application code and pinned box image recipe. After all automated gates pass, an explicitly authorized owner can extract the verified private candidate and run `sudo ./install.sh` for [owner acceptance](docs/owner-acceptance.md). This is not production release approval. Rollback and uninstall use the same archive with `--rollback` or `--uninstall`; uninstall retains box data and containers. Do not run an unverified candidate on the owner host. Never configure live credentials in GitHub Actions. No AGY account automation or usage monitoring is part of this project.
+A full candidate archive contains the installer, versioned application code, pinned box image recipe and the exact CI-tested Ubuntu image. Installation loads the verified image; it does not rebuild it or require Buildx. A source-only archive is not installable. After all automated gates pass, an explicitly authorized owner can extract the verified private candidate and run `sudo ./install.sh` for [owner acceptance](docs/owner-acceptance.md). This is not production release approval. Rollback and uninstall use the same archive with `--rollback` or `--uninstall`; uninstall retains box data and containers. Do not run an unverified candidate on the owner host. Never configure live credentials in GitHub Actions. No AGY account automation or usage monitoring is part of this project.
 
 ## Development
 

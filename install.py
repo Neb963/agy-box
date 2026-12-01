@@ -13,7 +13,6 @@ import platform
 import pwd
 import re
 import secrets
-import selectors
 import shutil
 import sqlite3
 import stat
@@ -30,6 +29,9 @@ SOURCE = Path(__file__).resolve().parent
 ENV = {"PATH": "/usr/bin:/usr/sbin", "LANG": "C.UTF-8", "LC_ALL": "C", "HOME": "/",
        "DOCKER_HOST": "unix:///var/run/docker.sock"}
 VERSION = re.compile(r"[0-9a-f]{40}", re.ASCII)
+IMAGE_ARCHIVE = "box-image.tar.gz"
+IMAGE_LIMIT = 1024 * 1024**2
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
 FILES = {"install.sh", "install.py", "Dockerfile", ".dockerignore", "README.md", "SPEC.md",
          "docs/host-baseline.md", "docs/native-login-probe.md", "docs/owner-acceptance.md",
          "bin/agy-box", "bin/agy-box-helper", "bin/agy-box-worker",
@@ -179,11 +181,7 @@ def dependencies():
         for package in ("moby-engine", "docker-ce", "docker-ce-cli", "docker-cli"):
             require(command(["/usr/bin/rpm", "-q", package], check=False).returncode != 0,
                     "An incomplete Docker installation exists. Repair it before setup.")
-    packages = PACKAGES if docker_exists else (*PACKAGES, "moby-engine", "docker-cli", "docker-buildx")
-    if docker_exists and command(["/usr/bin/docker", "buildx", "version"], check=False).returncode:
-        require(command(["/usr/bin/rpm", "-q", "docker-cli"], check=False).returncode == 0,
-                "Existing non-Fedora Docker has no Buildx plugin. Install its compatible vendor plugin; the engine will not be replaced.")
-        packages = (*packages, "docker-buildx")
+    packages = PACKAGES if docker_exists else (*PACKAGES, "moby-engine", "docker-cli")
     missing = [p for p in packages if command(["/usr/bin/rpm", "-q", p], check=False).returncode]
     if missing:
         print("Installing declared missing Fedora packages.", flush=True)
@@ -192,7 +190,6 @@ def dependencies():
     if not docker_exists:
         command(["/usr/bin/systemctl", "enable", "--now", "docker.service"], timeout=120)
     daemon()
-    command(["/usr/bin/docker", "buildx", "version"])
     DESKTOP.parent.mkdir(mode=0o755, exist_ok=True)
     ancestors(DESKTOP.parent)
     command(["/usr/bin/python3", "-I", "-c",
@@ -280,6 +277,54 @@ def manifest(source):
         raise InstallError("Invalid release manifest.") from None
 
 
+def image_descriptor(raw):
+    """The trusted release contains the exact CI-tested Docker image."""
+    try:
+        image = json.loads(raw)["image"]
+        require(type(image) is dict and set(image) == {"id", "sha256", "size"}
+                and type(image["id"]) is str and IMAGE_ID.fullmatch(image["id"])
+                and type(image["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", image["sha256"])
+                and type(image["size"]) is int and 0 < image["size"] <= IMAGE_LIMIT,
+                "Invalid bundled image descriptor.")
+        return image
+    except (KeyError, TypeError, ValueError):
+        raise InstallError("This archive does not contain a verified box image. Use the complete private CI candidate.") from None
+
+
+def stage_image(source, stage, descriptor):
+    """Copy from a pinned regular file into the trusted stage while hashing.
+
+    Never feed owner-mutable bytes or an arbitrary user-selected archive to
+    the root Docker daemon. The staged archive is temporary, not installed.
+    """
+    src = source / IMAGE_ARCHIVE
+    dst = stage / IMAGE_ARCHIVE
+    require(shutil.disk_usage(stage).free >= descriptor["size"] + 128 * 1024**2,
+            "Insufficient space to stage the bundled box image.")
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_size == descriptor["size"],
+                "Bundled box image size or type differs from the manifest.")
+        digest = hashlib.sha256()
+        copied = 0
+        with os.fdopen(fd, "rb", closefd=False) as stream, dst.open("xb") as output:
+            os.fchmod(output.fileno(), 0o600)
+            while chunk := stream.read(1024 * 1024):
+                copied += len(chunk)
+                require(copied <= descriptor["size"], "Bundled image changed while staging.")
+                digest.update(chunk)
+                output.write(chunk)
+            require(copied == descriptor["size"] and digest.hexdigest() == descriptor["sha256"],
+                    "Bundled box image checksum mismatch.")
+            output.flush()
+            os.fsync(output.fileno())
+        sync_dir(stage)
+    finally:
+        os.close(fd)
+    return dst
+
+
 def stage_release(source, destination, files, raw):
     destination.mkdir(mode=0o755)
     for name, expected in files.items():
@@ -340,43 +385,43 @@ def link(name, target):
     sync_dir(BASE)
 
 
-def build_image(stage, version):
-    iid = stage / ".image-id"
-    # Drain output without persisting it. Build output resets inactivity
-    # deadline; there is no fixed duration limit for a progressing build.
-    print("Building the pinned Ubuntu box image.", flush=True)
-    proc = subprocess.Popen(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
-                             "buildx", "build", "--builder", "default", "--load", "--progress=plain", "--iidfile", str(iid),
-                             "--tag", "agy-box:" + version, str(stage)],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            env=ENV, cwd="/", close_fds=True)
+def inspect_image(value):
+    require(type(value) is str and IMAGE_ID.fullmatch(value), "Invalid bundled image ID.")
+    result = command(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
+                      "image", "inspect", "--format", "{{json .Id}}\n{{json .Config.Labels}}\n{{json .Os}}\n{{json .Architecture}}",
+                      value], check=False)
+    if result.returncode:
+        return False
     try:
-        with selectors.DefaultSelector() as selector:
-            selector.register(proc.stdout, selectors.EVENT_READ)
-            while True:
-                require(selector.select(600), "Docker image build made no progress for 10 minutes.")
-                if not os.read(proc.stdout.fileno(), 65536):
-                    break
-        require(proc.wait(timeout=30) == 0, "Docker image build failed; previous release retained.")
-        built = iid.read_text().strip()
-        require(re.fullmatch(r"sha256:[0-9a-f]{64}", built), "Invalid build result digest.")
-        iid.unlink()
-        # Buildx may return an exported manifest digest rather than the
-        # local Docker image configuration ID. Register only the latter.
-        image = command(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
-                         "image", "inspect", "--format", "{{.Id}}", "agy-box:" + version]).stdout.decode("ascii").strip()
-        require(re.fullmatch(r"sha256:[0-9a-f]{64}", image), "Invalid built image ID.")
-        atomic(stage / "image.id", (image + "\n").encode("ascii"), 0o644)
+        identity, labels, system, architecture = [json.loads(x) for x in result.stdout.splitlines()]
+        require(identity == value and type(labels) is dict and labels.get("io.agy-box.image") == "true"
+                and system == "linux" and architecture == "amd64",
+                "Bundled image identity, platform or manager label differs.")
+    except (ValueError, TypeError, AttributeError):
+        raise InstallError("Could not verify the bundled Docker image.") from None
+    return True
+
+
+def load_image(source, stage, descriptor):
+    archive = stage_image(source, stage, descriptor)
+    try:
+        value = descriptor["id"]
+        if not inspect_image(value):
+            print("Loading the CI-tested Ubuntu box image.", flush=True)
+            result = command(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
+                              "image", "load", "--input", str(archive)], check=False, timeout=1200)
+            require(result.returncode == 0,
+                    "Docker could not load the verified box image. Check daemon storage and Diagnostics; previous release retained.")
+        require(inspect_image(value), "The exact CI-tested image is unavailable after load.")
+        atomic(stage / "image.id", (value + "\n").encode("ascii"), 0o644)
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        proc.stdout.close()
+        archive.unlink(missing_ok=True)
+        sync_dir(stage)
 
 
 def validate_release(path, *, image=True):
     trusted(path, directory=True)
-    version, files, _ = manifest(path)
+    version, files, raw = manifest(path)
     for name, digest in files.items():
         p = path / name
         ancestors(p.parent)
@@ -385,11 +430,7 @@ def validate_release(path, *, image=True):
     if image:
         trusted(path / "image.id", mode=0o644)
         image_id = (path / "image.id").read_text().strip()
-        require(re.fullmatch(r"sha256:[0-9a-f]{64}", image_id), "Invalid installed image ID.")
-        result = command(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "image", "inspect",
-                          "--format", "{{json .Id}}\n{{json .Config.Labels}}", image_id]).stdout
-        identity, labels = [json.loads(x) for x in result.splitlines()]
-        require(identity == image_id and labels.get("io.agy-box.image") == "true",
+        require(image_id == image_descriptor(raw)["id"] and inspect_image(image_id),
                 "Installed image identity unavailable.")
     return version
 
@@ -501,6 +542,11 @@ def prune_releases(expected):
 def install(entry):
     platform_preflight()
     version, files, raw = manifest(SOURCE)
+    descriptor = image_descriptor(raw)
+    # Reject incomplete source-only archives before changing app or packages.
+    image_info = (SOURCE / IMAGE_ARCHIVE).lstat()
+    require(stat.S_ISREG(image_info.st_mode) and image_info.st_size == descriptor["size"],
+            "The verified bundled box image is missing or incomplete.")
     # Reject incompatible existing daemon BEFORE changing app files.
     if Path("/usr/bin/docker").exists():
         daemon()
@@ -519,7 +565,7 @@ def install(entry):
             stage = releases / (".stage-" + secrets.token_hex(12))
             try:
                 stage_release(SOURCE, stage, files, raw)
-                build_image(stage, version)
+                load_image(SOURCE, stage, descriptor)
                 validate_release(stage)
                 os.rename(stage, dest)
                 sync_dir(releases)

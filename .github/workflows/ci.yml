@@ -97,6 +97,24 @@ jobs:
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,AGYBOX_CI_IMAGE python3 -m unittest discover -s tests/integration -p 'test_runtime_ci.py' -v
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,AGYBOX_CI_IMAGE python3 -m unittest discover -s tests/integration -p 'test_network_ci.py' -v
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,AGYBOX_CI_IMAGE python3 -m unittest discover -s tests/integration -p 'test_worker_ci.py' -v
+      - name: Package the exact tested image for full candidate
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, 'probe(fedora)'))
+        run: |
+          set -euo pipefail
+          image="$(docker image inspect --format '{{.Id}}' "agy-box-ci:$GITHUB_SHA")"
+          docker image save "$image" | gzip -1 > "$RUNNER_TEMP/box-image.tar.gz"
+          python3 scripts/build_release.py "$GITHUB_SHA" "candidate/agy-box-$GITHUB_SHA.tar.gz" --image "$RUNNER_TEMP/box-image.tar.gz" --image-id "$image"
+          (cd candidate && sha256sum -c "agy-box-$GITHUB_SHA.tar.gz.sha256")
+          rm -- "$RUNNER_TEMP/box-image.tar.gz"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, 'probe(fedora)'))
+        with:
+          name: agy-box-staged-${{ github.sha }}
+          path: candidate/*
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
   p3-storage:
     needs: static
     runs-on: ubuntu-24.04
@@ -165,21 +183,25 @@ jobs:
       - name: Headless keyring persistence and real PTY chain
         run: python3 -u tests/probes/compatibility.py ci
   fedora-feasibility:
-    # Heavy guest probe is explicit, not a generic Ubuntu test.
+    # Full install uses the exact tested package, never a separate image build.
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, 'probe(fedora)'))
-    needs: static
+    needs: [static, p1-runtime]
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agy-box-staged-${{ github.sha }}
+          path: ${{ runner.temp }}/agy-staged
       - name: Install guest probe tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils acl
       - name: Verify and boot actual Fedora 43 cloud image
-        run: bash tests/probes/fedora_vm.sh
+        run: bash tests/probes/fedora_vm.sh "$RUNNER_TEMP/agy-staged"
 
   candidate-archive:
     needs: [static, p1-authorization, p1-runtime, p3-storage, p0-runner, p0-public-api, p0-compatibility, fedora-feasibility]

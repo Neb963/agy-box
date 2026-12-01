@@ -60,3 +60,37 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(installer, "exclusive", busy), patch.object(installer.shutil, "rmtree") as delete:
             installer.prune_releases("releases/" + "a"*40)
             delete.assert_not_called()
+
+
+    def test_requires_bundled_image_and_exact_metadata(self):
+        with self.assertRaisesRegex(installer.InstallError, "complete private CI candidate"):
+            installer.image_descriptor(b"{}")
+        image = {"id": "sha256:" + "a"*64, "sha256": "b"*64, "size": 7}
+        self.assertEqual(installer.image_descriptor(json.dumps({"image": image})), image)
+        for invalid in (0, True, installer.IMAGE_LIMIT+1):
+            with self.assertRaises(installer.InstallError):
+                installer.image_descriptor(json.dumps({"image": dict(image, size=invalid)}))
+
+    def test_image_staging_validates_before_daemon(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, stage = root / "source", root / "stage"
+            source.mkdir()
+            stage.mkdir()
+            payload = b"synthetic fixture, not a Docker image"
+            (source / installer.IMAGE_ARCHIVE).write_bytes(payload)
+            descriptor = {"id": "sha256:" + "a"*64, "size": len(payload),
+                          "sha256": hashlib.sha256(payload).hexdigest()}
+            with patch.object(installer, "command") as docker:
+                with self.assertRaisesRegex(installer.InstallError, "checksum mismatch"):
+                    installer.load_image(source, stage, dict(descriptor, sha256="b"*64))
+                docker.assert_not_called()
+            (stage / installer.IMAGE_ARCHIVE).unlink()
+            staged = installer.stage_image(source, stage, descriptor)
+            self.assertEqual(staged.read_bytes(), payload)
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
+            staged.unlink()
+            (source / installer.IMAGE_ARCHIVE).unlink()
+            (source / installer.IMAGE_ARCHIVE).symlink_to("/etc/passwd")
+            with self.assertRaises(OSError):
+                installer.stage_image(source, stage, descriptor)
