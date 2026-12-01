@@ -46,8 +46,13 @@ class WorkerIntegration(unittest.TestCase):
         self.addCleanup(shutil.rmtree, BASE)
         DATA.mkdir(mode=0o700)
         self.addCleanup(shutil.rmtree, DATA)
-        release = BASE / "releases" / "ci"
-        release.mkdir(parents=True, mode=0o755)
+        # mkdir(parents=True) uses the ambient umask for intermediate directories.
+        # Mirror the trusted installed release layout explicitly, even under umask 0002.
+        releases = BASE / "releases"
+        releases.mkdir(mode=0o755)
+        releases.chmod(0o755)
+        release = releases / "ci"
+        release.mkdir(mode=0o755)
         package = release / "agybox"
         package.mkdir(mode=0o755)
         for path in (REPO / "agybox").glob("*.py"):
@@ -58,6 +63,16 @@ class WorkerIntegration(unittest.TestCase):
         (BASE / "upgrade.lock").chmod(0o644)
         shutil.copyfile(REPO / "bin/agy-box-worker", BASE / "agy-box-worker")
         (BASE / "agy-box-worker").chmod(0o700)
+        # Prove the production guard rejects a group-writable release ancestor.
+        releases.chmod(0o775)
+        try:
+            rejected = command(str(BASE / "agy-box-worker"), check=False)
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            failure = json.loads(rejected.stderr)
+            self.assertEqual(failure["code"], "UNSAFE_INSTALL")
+            self.assertIn("at releases", failure["message"])
+        finally:
+            releases.chmod(0o755)
         probe = command(str(BASE / "agy-box-worker"), check=False)
         self.assertEqual(probe.returncode, 2, probe.stderr)
         self.operations = []
