@@ -132,7 +132,10 @@ sudo systemctl stop "$live"
 if [[ -e "/sys/fs/cgroup$cg/cgroup.procs" ]]; then
   test -z "$(sudo cat "/sys/fs/cgroup$cg/cgroup.procs")"
 fi
-sudo systemd-run --unit="$bad" --property=Type=exec /bin/false
+# The short process may exit before systemd-run reports start completion.
+# Regardless of CLI exit status, independently require the exact failed
+# unit and its expected exit status; a missing or wrong unit still fails.
+sudo systemd-run --unit="$bad" --property=Type=exec /bin/false || true
 wait_state "$bad" ActiveState failed
 test "$(sudo systemctl show "$bad" -p ExecMainStatus --value)" = 1
 sudo systemctl reset-failed "$bad"

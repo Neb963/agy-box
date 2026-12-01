@@ -21,6 +21,8 @@ class TransactionIntegration(unittest.TestCase):
     def setUp(self):
         if os.geteuid() != 0 or os.environ.get("GITHUB_ACTIONS") != "true":
             self.skipTest("Disposable hosted root filesystem fixture only")
+        old_umask = os.umask(0o077)
+        self.addCleanup(os.umask, old_umask)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.data = Path(self.tmp.name) / "data"

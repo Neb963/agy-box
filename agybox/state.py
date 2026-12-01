@@ -108,6 +108,25 @@ class State:
         try:
             with admission_lock(locks):
                 _verify_database_files(root)
+                # sqlite3 otherwise creates a database with the caller's
+                # umask. Guarantee private mode before SQLite ever opens it.
+                try:
+                    fd = os.open(root / "state.sqlite", os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                                 os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                except FileExistsError:
+                    pass
+                else:
+                    try:
+                        os.fchmod(fd, 0o600)
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                    try:
+                        os.fsync(parent)
+                    finally:
+                        os.close(parent)
+                _verify_database_files(root)
                 connection = sqlite3.connect(root / "state.sqlite", timeout=2, isolation_level=None)
                 connection.row_factory = sqlite3.Row
                 connection.execute("PRAGMA foreign_keys=ON")
