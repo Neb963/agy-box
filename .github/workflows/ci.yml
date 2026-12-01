@@ -77,6 +77,19 @@ jobs:
           echo "Image: $AGYBOX_CI_IMAGE"
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,AGYBOX_CI_IMAGE python3 -m unittest discover -s tests/integration -p 'test_runtime_ci.py' -v
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,AGYBOX_CI_IMAGE python3 -m unittest discover -s tests/integration -p 'test_network_ci.py' -v
+  p3-storage:
+    needs: static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify real local rsync and filesystem failure behavior
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rsync
+          sudo --preserve-env=GITHUB_ACTIONS python3 -m unittest discover -s tests/integration -p 'test_storage_ci.py' -v
   p0-runner:
     needs: static
     runs-on: ubuntu-24.04
