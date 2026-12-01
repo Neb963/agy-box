@@ -71,6 +71,7 @@ class Box:
     pids_limit: int = 512
     container: str | None = None
     credential_generation: int = 0
+    mtu: int = 1280
 
     def __post_init__(self) -> None:
         box_id(self.id)
@@ -80,5 +81,6 @@ class Box:
         bounded_int(self.cpus, 1, 2**16 - 1, "CPU limit")
         bounded_int(self.pids_limit, 1, 2**31 - 1, "PID limit")
         bounded_int(self.credential_generation, 0, 2**63 - 1, "credential generation")
+        bounded_int(self.mtu, 576, 1500, "tunnel MTU")
         if self.container is not None:
             container_id(self.container)

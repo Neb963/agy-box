@@ -26,7 +26,8 @@ _SCHEMA = (
         cpus INTEGER NOT NULL CHECK (cpus > 0),
         pids_limit INTEGER NOT NULL CHECK (pids_limit > 0),
         container TEXT UNIQUE CHECK (container IS NULL OR length(container) = 64),
-        credential_generation INTEGER NOT NULL CHECK (credential_generation >= 0)
+        credential_generation INTEGER NOT NULL CHECK (credential_generation >= 0),
+        mtu INTEGER NOT NULL CHECK (mtu BETWEEN 576 AND 1500)
     ) STRICT""",
     """CREATE TABLE operations (
         id TEXT PRIMARY KEY,
@@ -48,6 +49,32 @@ _SCHEMA = (
         box_id TEXT PRIMARY KEY REFERENCES boxes(id) ON DELETE RESTRICT,
         device_public_key TEXT NOT NULL, peer_public_key TEXT NOT NULL,
         UNIQUE (device_public_key, peer_public_key)
+    ) STRICT""",
+    """CREATE TABLE operation_payloads (
+        operation_id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE RESTRICT,
+        payload_json TEXT NOT NULL
+    ) STRICT""",
+    """CREATE TABLE runtime_reservations (
+        box_id TEXT PRIMARY KEY REFERENCES boxes(id) ON DELETE RESTRICT,
+        memory_mib INTEGER NOT NULL CHECK (memory_mib > 0)
+    ) STRICT""",
+    """CREATE TABLE network_resources (
+        box_id TEXT PRIMARY KEY REFERENCES boxes(id) ON DELETE RESTRICT,
+        operation_id TEXT NOT NULL REFERENCES operations(id) ON DELETE RESTRICT,
+        container TEXT NOT NULL, boot_id TEXT NOT NULL,
+        ns_device INTEGER NOT NULL CHECK (ns_device > 0),
+        ns_inode INTEGER NOT NULL CHECK (ns_inode > 0),
+        phase TEXT NOT NULL CHECK (phase IN ('pin_intent','pinned','configured','tunnel_removed','stopped')),
+        relay TEXT NOT NULL, peer_key TEXT NOT NULL, endpoint TEXT NOT NULL,
+        port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+        mtu INTEGER NOT NULL CHECK (mtu BETWEEN 576 AND 1500),
+        firewall_digest TEXT, hosts_json TEXT
+    ) STRICT""",
+    """CREATE TABLE network_observations (
+        box_id TEXT PRIMARY KEY REFERENCES boxes(id) ON DELETE RESTRICT,
+        observed_utc TEXT NOT NULL, relay TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('Verified','Offline','Unknown','Mismatch')),
+        observed_exit TEXT, observed_hostname TEXT
     ) STRICT""",
     """CREATE TABLE settings (
         key TEXT PRIMARY KEY, value TEXT NOT NULL
@@ -121,7 +148,8 @@ class State:
             rows = self.connection.execute("SELECT singleton, version FROM schema_version").fetchall()
             if len(rows) != 1 or tuple(rows[0]) != (1, SCHEMA_VERSION):
                 raise ManagerError("STATE_INCOMPATIBLE", "Unsupported state schema; use a compatible release.")
-            expected = {"schema_version", "boxes", "operations", "operation_boxes", "relay_reservations", "settings"}
+            expected = {"schema_version", "boxes", "operations", "operation_boxes", "relay_reservations", "settings", "operation_payloads",
+                        "runtime_reservations", "network_resources", "network_observations"}
             if not expected.issubset(tables):
                 raise ManagerError("STATE_INCOMPATIBLE", "State schema is incomplete; recovery required.")
 
@@ -171,7 +199,7 @@ class State:
         self.require_box_idle(box.id)
         with self.transaction():
             self.connection.execute(
-                "INSERT INTO boxes VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO boxes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (box.id, box.name, box.relay, box.memory_mib, box.cpus,
-                 box.pids_limit, box.container, box.credential_generation),
+                 box.pids_limit, box.container, box.credential_generation, box.mtu),
             )

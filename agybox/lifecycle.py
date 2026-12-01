@@ -27,8 +27,8 @@ def provision_box(root: Path, state: State, name: str, relay: str, image: str,
         with admission_lock(root / "locks"), state.transaction():
             state.require_box_idle(box.id)
             state.connection.execute(
-                "INSERT INTO boxes VALUES (?, ?, ?, ?, ?, ?, NULL, 0)",
-                (box.id, box.name, box.relay, box.memory_mib, box.cpus, box.pids_limit))
+                "INSERT INTO boxes VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?)",
+                (box.id, box.name, box.relay, box.memory_mib, box.cpus, box.pids_limit, box.mtu))
             state.connection.execute(
                 "INSERT INTO operations VALUES (?, 'create', ?, 'intent', ?, ?, 0)",
                 (operation, JOURNAL_VERSION, now, now))

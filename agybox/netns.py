@@ -44,7 +44,8 @@ DENIED = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
 def _run(argv: list[str], *, data: bytes | None = None, timeout: int = 15) -> bytes:
     """Fixed call sites, no shell, never forward diagnostics containing secrets."""
     try:
-        result = subprocess.run(argv, input=data, stdout=subprocess.PIPE,
+        result = subprocess.run(argv, **({"input": data} if data is not None else {"stdin": subprocess.DEVNULL}),
+                                stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, env=ENV, cwd="/",
                                 close_fds=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
@@ -308,7 +309,7 @@ def _owned_link(namespace: Namespace, links: list) -> dict | None:
 
 
 def configure_tunnel(namespace: Namespace, device: Device, relay: Relay, port: int, *,
-                     mtu: int = 1280) -> str:
+                     mtu: int = 1280, hosts: tuple[str, ...] | None = None) -> str:
     """No host route changes. The WireGuard UDP socket stays in its birth namespace."""
     if type(mtu) is not int or not 576 <= mtu <= 1500 or type(port) is not int or not 1 <= port <= 65535:
         raise ManagerError("INVALID_CONFIG", "Invalid tunnel MTU or port.")
@@ -326,7 +327,7 @@ def configure_tunnel(namespace: Namespace, device: Device, relay: Relay, port: i
     if any(link.get("ifname") == namespace.interface for link in host_links()):
         raise ManagerError("NETWORK_COLLISION", "Interface name collision.")
     # Firewall must precede interface/default route activation.
-    digest = apply_firewall(namespace, device, host_addresses(), fresh=True)
+    digest = apply_firewall(namespace, device, host_addresses() if hosts is None else hosts, fresh=True)
     disable_ipv6(namespace)
     _run([IP, "link", "add", "name", namespace.interface, "alias", namespace.alias, "type", "wireguard"])
     if _owned_link(namespace, host_links()) is None:
