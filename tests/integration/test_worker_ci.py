@@ -343,7 +343,34 @@ class WorkerIntegration(unittest.TestCase):
         self.assertEqual((home / ".config/gh/hosts.yml").read_text(), "canary")
         self.assertFalse((home / base / "brain" / other).exists())
         self.assertTrue(md.is_file())
-        print("PASS: independent Markdown/native scopes, database integrity, sidecar removal and credential canary")
+        # Two further actual replacements create complete prior DB+brain
+        # groups. Retire the older group only after verifying the newer one.
+        from agybox.backups import catalog
+        for number in (43, 44):
+            start_isolated(DATA, a)
+            self.exec(a, "python3", "-c",
+                      f"import sqlite3,pathlib; p=pathlib.Path.home()/'{base}/conversations/{identifier}.db'; "
+                      f"c=sqlite3.connect(p); c.execute('update sample set v={number}'); c.commit(); c.close()")
+            self.exec(a, "sh", "-c", f"printf 'artifact {number}\\n' > ~/{base}/brain/{identifier}/artifact.md")
+            stop_container(a)
+            changed = self.submit("transfer", dict(policy, scope="native"))
+            self.assertEqual(changed["result"]["destinations"][0]["status"], "committed", changed)
+            with State.open(DATA) as state:
+                group = [v for v in catalog(state, b.id)["backups"] if v["path"] == "Native conversation " + identifier and v["kind"] == "replacement"]
+                self.assertEqual(len(group), 1, group)
+                if number == 43:
+                    older = group[0]
+                else:
+                    self.assertFalse(any(v["operation"] == older["operation"] for v in group))
+                    retained = group[0]
+                    self.assertEqual(len(list((DATA / "backups" / retained["operation"]).glob("target-*"))), 2)
+        with sqlite3.connect(db) as conn:
+            self.assertEqual(conn.execute("select v from sample").fetchone(), (44,))
+        purged = self.submit("purge-backup", {"box": b.id, "backup": retained["operation"], "index": retained["index"], "confirmed": True})
+        self.assertEqual(purged["status"], "committed", purged)
+        self.assertFalse(list((DATA / "backups" / retained["operation"]).glob("target-*")))
+        self.assertEqual((home / ".config/gh/hosts.yml").read_text(), "canary")
+        print("PASS: independent Markdown/native scopes, integrity, stale sidecars, grouped replacement retention and credential canary")
 
 
     def test_host_io_owner_permission_and_publication(self):
@@ -487,3 +514,27 @@ class WorkerIntegration(unittest.TestCase):
                 self.assertFalse(any(v["operation"] == entry["operation"] for v in catalog(state, box.id)["backups"]))
             self.assertFalse((DATA / "backups" / entry["operation"] / f"target-{entry['index']:04d}").exists())
         print("PASS: actual SIGKILL before and after backup removal; durable purge completes idempotently")
+
+    def test_stale_runtime_startup_reconciliation(self):
+        from agybox.startup import _queue_stale_runtime
+        from agybox.runtime import inspect_managed, STOPPED
+        a, b = self.box("Stale boot"), self.box("Unrelated")
+        start_isolated(DATA, a)
+        start_isolated(DATA, b)
+        with State.open(DATA) as state:
+            with state.transaction():
+                state.connection.execute("INSERT INTO runtime_reservations VALUES (?,?)", (a.id, a.memory_mib))
+                state.connection.execute("INSERT INTO settings VALUES (?,?)", ("offline:" + a.id, a.container + ":previous-boot"))
+            queued = _queue_stale_runtime(DATA, state)
+            selected = next(v for v in queued if v["box"] == a.id)
+            self.assertIn("operation", selected)
+            self.assertFalse(any(v["box"] == b.id for v in queued))
+        result = self.wait_operation(selected["operation"])
+        self.assertEqual(result["status"], "committed", result)
+        with State.open(DATA) as state:
+            self.assertIsNone(state.connection.execute("SELECT 1 FROM runtime_reservations WHERE box_id=?", (a.id,)).fetchone())
+            self.assertIsNone(state.connection.execute("SELECT 1 FROM settings WHERE key=?", ("offline:" + a.id,)).fetchone())
+        self.assertIn(inspect_managed(a), STOPPED)
+        self.assertEqual(inspect_managed(b), "running")
+        stop_container(b)
+        print("PASS: stale boot reservation reconciled by installed stop worker; unrelated running box unchanged")

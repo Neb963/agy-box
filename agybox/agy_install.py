@@ -47,7 +47,16 @@ def install(root, state, identifier):
     # timeout runs INSIDE Docker so killing the host client is not the only
     # bound. Native installer output is deliberately not retained.
     args[-1:-1] = ["--env", "DBUS_SESSION_BUS_ADDRESS=" + bus, "--env", "XDG_RUNTIME_DIR=/run/agy-box"]
-    script = "/usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 15 --max-time 180 " + INSTALLER + " | /bin/bash"
+    # Never execute a partially downloaded installer. Create a private
+    # temporary file as agy inside this verified box and execute only after
+    # successful HTTPS retrieval; no host shell or provider automation.
+    script = (
+        "set -eu; umask 077; file=$(/usr/bin/mktemp /tmp/agy-installer.XXXXXXXX); "
+        "trap '/usr/bin/rm -f -- \"$file\"' EXIT; "
+        "/usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL "
+        "--connect-timeout 15 --max-time 180 --max-filesize 10485760 -o \"$file\" " + INSTALLER +
+        "; /bin/bash \"$file\""
+    )
     try:
         _docker_output([*args, "/usr/bin/timeout", "--kill-after=10s", "600s",
                         "/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", script], timeout=625)
