@@ -26,6 +26,9 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
     from . import credentials, lifecycle, network_lifecycle as network
     from .relay import catalog_status
     from .resolver import _mount_label
+    if command in ("rename-file", "delete-files", "restore"):
+        from .fileops import run
+        return run(data, state, state.parent_operation, command, p)
     if command == "transfer":
         from .transfers import run
         return run(data, state, state.parent_operation, p, image(state))

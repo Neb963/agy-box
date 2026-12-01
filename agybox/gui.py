@@ -254,7 +254,8 @@ class Window(Gtk.ApplicationWindow):
             GLib.timeout_add_seconds(2, self.refresh)
 
     def make_files(self):
-        return label("File view requires the confined file-browser implementation.")
+        from .files_view import FilesView
+        return FilesView(self)
 
     def make_conversations(self):
         return label("Conversation view requires the confined conversation implementation.")
@@ -339,6 +340,8 @@ class Window(Gtk.ApplicationWindow):
             self.set_selection(chosen.identifier if chosen else None)
         else:
             self.update_selected()
+        if signature != old_signature and hasattr(self.files, "select_box"):
+            self.files.select_box(self.selected)
         for identifier in list(self.terminals):
             if identifier not in new:
                 self.terminals[identifier].destroy()

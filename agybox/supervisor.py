@@ -32,6 +32,10 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
     command, p = raw["command"], raw["parameters"]
     if type(command) is not str or type(p) is not dict:
         raise ManagerError("INVALID_ARGUMENT", "Invalid worker request.")
+    if command in ("rename-file", "delete-files", "restore"):
+        from .fileops import validate
+        boxes, parameters = validate(command, p)
+        return command, boxes, parameters
     if command == "transfer":
         from .transfers import validate
         boxes, parameters = validate(p)
@@ -262,7 +266,7 @@ def recover(data: Path, state: State, operation: str) -> dict:
                         elif child["kind"] == "rebuild":
                             from .rebuild import recover_rebuild
                             recover_rebuild(data, state, child["id"])
-                        elif child["kind"] in ("transfer", "provision-github"):
+                        elif child["kind"] in ("transfer", "provision-github", "rename-file", "delete-files", "restore"):
                             # No filesystem publication before prepare.
                             with state.transaction():
                                 transition(state, child["id"], "rolled_back")

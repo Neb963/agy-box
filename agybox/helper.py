@@ -16,15 +16,31 @@ ROOT = Path("/var/lib/agy-box")
 
 
 def parse(argv: list[str]) -> tuple[str, str | None]:
-    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile"):
+    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile", "browse"):
         return argv[0], None
-    if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover"):
+    if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover", "conversations", "history"):
         return argv[0], box_id(argv[1])
     raise ManagerError("INVALID_ARGUMENT", "Use status, list, or box-status <box UUID>.")
 
 
 def dispatch(state: State, command: str, value: str | None) -> dict:
     from . import supervisor
+    if command == "browse" and value is None:
+        from .browser import files
+        raw = sys.stdin.buffer.read(16385)
+        try:
+            request = json.loads(raw)
+            if len(raw) > 16384 or type(request) is not dict or set(request) != {"box", "path"}:
+                raise ValueError()
+        except (ValueError, TypeError, UnicodeError):
+            raise ManagerError("INVALID_ARGUMENT", "Invalid workspace listing request.") from None
+        return files(ROOT, state, request["box"], request["path"])
+    if command == "conversations" and value is not None:
+        from .browser import conversations
+        return conversations(ROOT, state, value)
+    if command == "history" and value is not None:
+        from .fileops import history
+        return history(ROOT, state, value)
     if command == "submit" and value is None:
         raw = sys.stdin.buffer.read(65537)
         if len(raw) > 65536:

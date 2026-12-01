@@ -19,6 +19,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && dpkg-query -W -f='${binary:Package}\t${Version}\n' | LC_ALL=C sort > /usr/share/agy-box/packages.tsv
 COPY --chown=0:0 --chmod=0555 container/auth_session.py /usr/local/lib/agy-box/auth_session.py
 COPY container/parser.py /usr/local/lib/agy-box/parser.py
+COPY --chown=0:0 --chmod=0555 container/listing.py /usr/local/lib/agy-box/listing.py
 COPY --chown=0:0 --chmod=0555 container/terminal.py /usr/local/lib/agy-box/terminal.py
 COPY --chown=0:0 --chmod=0444 container/tmux.conf /etc/agy-box/tmux.conf
 ENV HOME=/home/agy LANG=C.UTF-8 TERM=xterm-256color
