@@ -114,6 +114,10 @@ def capture(data: Path, state: State, source: str, name: str, email: str, *,
             write_private(directory / "hosts.yml", content, replace=False)
             with admission_lock(data / "locks"), state.transaction():
                 actual = current(state)
+                if state.connection.execute(
+                        "SELECT MAX(cancel_requested) FROM operations WHERE id IN (?,?)",
+                        (operation, state.parent_operation)).fetchone()[0]:
+                    raise ManagerError("CANCELLED", "Credential capture cancelled before publication.")
                 if actual != old:
                     raise ManagerError("CREDENTIAL_CHANGED", "Another approved generation was published; retry capture.")
                 encoded = json.dumps({"generation": generation, "secret_id": identifier, "name": name,
@@ -210,3 +214,82 @@ def pending(state: State) -> list[str]:
     if profile is None:
         return []
     return [box.id for box in state.boxes() if box.credential_generation != profile.generation]
+
+
+def public_status(state: State) -> dict:
+    profile = current(state)
+    return {"profile": profile.public() if profile else None, "pending": pending(state)}
+
+
+def worker_change(data: Path, state: State, command: str, p: dict) -> dict:
+    """Called under the worker's single-box scope; no network credential sync.
+
+    Capture requires separate explicit approval. Each destination has its own
+    durable worker so a busy box cannot prevent independent copies.
+    """
+    from .network_lifecycle import _stop_locked
+    from .runtime import inspect_managed, STOPPED
+    from .transfers import _restore_running
+    from .supervisor import cancelled
+    box = state.get_box(p["box"])
+    state.require_box_idle(box.id)
+    profile = current(state)
+    if command == "provision-github":
+        if profile is None:
+            raise ManagerError("CREDENTIAL_MISSING", "Configure the shared GitHub identity first.")
+        if p.get("generation", profile.generation) != profile.generation:
+            raise ManagerError("CREDENTIAL_CHANGED", "Approved credential changed; retry the current generation.")
+        if box.credential_generation == profile.generation:
+            return {"status": "unchanged", "generation": profile.generation, "restart": []}
+    if cancelled(state, state.parent_operation):
+        raise ManagerError("CANCELLED", "Credential operation cancelled.")
+    runtime = inspect_managed(box)
+    running = runtime == "running"
+    if not running and runtime not in STOPPED:
+        raise ManagerError("RUNTIME_STATE", "Credential changes require a stopped or running managed box.")
+    if running and not p.get("confirmed", False):
+        raise ManagerError("CONFIRM_STOP_START", "Confirm stop/start of the affected box.")
+    if running:
+        _stop_locked(data, state, box)
+    restart = []
+    try:
+        if command == "capture-github":
+            profile = capture(data, state, box.id, p["name"], p["email"], approved=p["approved"])
+        status = provision_locked(data, state, state.get_box(box.id), profile,
+                                  label=_mount_label(box) or None, was_running=running)
+        if status != "committed":
+            raise ManagerError("CREDENTIAL_PENDING", "Credential copy cancelled; retry if still pending.")
+    finally:
+        if running and not p.get("leave_stopped", False):
+            restart = _restore_running(data, state, [box.id])
+    return {"status": status, "profile": profile.public(), "restart": restart}
+
+
+def submit_pending(data: Path, state: State, policy: object) -> dict:
+    """Submit independent copies of the exact approved generation.
+
+    An unavailable box is reported as pending, not a failed global transaction.
+    A single explicit policy covers stopping all selected running boxes.
+    """
+    from .supervisor import submit_guarded
+    if (type(policy) is not dict or set(policy) != {"generation", "confirmed", "leave_stopped"}
+            or type(policy["generation"]) is not int or type(policy["confirmed"]) is not bool
+            or type(policy["leave_stopped"]) is not bool):
+        raise ManagerError("INVALID_ARGUMENT", "Invalid credential distribution policy.")
+    profile = current(state)
+    if profile is None or profile.generation != policy["generation"]:
+        raise ManagerError("CREDENTIAL_CHANGED", "Select the current approved credential generation.")
+    result = []
+    for box in state.boxes():
+        if box.credential_generation == profile.generation:
+            continue
+        if box.container is None:
+            result.append({"box": box.id, "code": "UNPROVISIONED"})
+            continue
+        try:
+            operation = submit_guarded(data, state, {"command": "provision-github",
+                                                    "parameters": dict(policy, box=box.id)})
+            result.append({"box": box.id, "operation": operation})
+        except ManagerError as error:
+            result.append({"box": box.id, "code": error.code})
+    return {"generation": profile.generation, "destinations": result}

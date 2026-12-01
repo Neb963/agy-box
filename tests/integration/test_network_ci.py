@@ -413,7 +413,10 @@ class NetworkIntegration(unittest.TestCase):
             self.assertTrue(request(b).startswith(first.hostname.encode() + b"\n"))
             lifecycle.stop_box(self.root, state, b.id)
             # An external identity mismatch must not publish a running box.
-            with patch("agybox.network_lifecycle.probe_connection", return_value=Observation("Mismatch")):
+            def mismatch(box):
+                request(box)  # establish actual handshake before identity failure
+                return Observation("Mismatch")
+            with patch("agybox.network_lifecycle.probe_connection", side_effect=mismatch):
                 failed = lifecycle.start_box(self.root, state, c.id)
             self.assertEqual(failed.observation.status, "Mismatch")
             self.assertIn(inspect_managed(c), STOPPED)

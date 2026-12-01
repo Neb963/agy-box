@@ -11,7 +11,7 @@ _CONTAINER = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _RELAY = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?", re.ASCII)
 OPERATION_KINDS = frozenset({
     "create", "retry-create", "start", "stop", "reconnect", "switch-relay", "rebuild",
-    "delete", "provision-github", "transfer", "restore", "native-copy",
+    "delete", "capture-github", "provision-github", "transfer", "restore", "native-copy",
     "import", "export", "install-agy",
 })
 

@@ -16,7 +16,7 @@ ROOT = Path("/var/lib/agy-box")
 
 
 def parse(argv: list[str]) -> tuple[str, str | None]:
-    if len(argv) == 1 and argv[0] in ("status", "list", "submit", "operations", "catalog", "import-device"):
+    if len(argv) == 1 and argv[0] in ("status", "list", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github"):
         return argv[0], None
     if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover"):
         return argv[0], box_id(argv[1])
@@ -34,6 +34,19 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
         except (ValueError, UnicodeError):
             raise ManagerError("INVALID_ARGUMENT", "Invalid worker JSON.") from None
         return {"operation": supervisor.submit_guarded(ROOT, state, request)}
+    if command == "github-status" and value is None:
+        from .credentials import public_status
+        return public_status(state)
+    if command == "distribute-github" and value is None:
+        from .credentials import submit_pending
+        raw = sys.stdin.buffer.read(4097)
+        if len(raw) > 4096:
+            raise ManagerError("INVALID_ARGUMENT", "Distribution policy exceeds input bound.")
+        try:
+            policy = json.loads(raw)
+        except (ValueError, UnicodeError):
+            raise ManagerError("INVALID_ARGUMENT", "Invalid distribution policy.") from None
+        return submit_pending(ROOT, state, policy)
     if command == "operation-status" and value is not None:
         return supervisor.status(state, value)
     if command == "cancel" and value is not None:

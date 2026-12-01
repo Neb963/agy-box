@@ -49,7 +49,24 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
         if set(p) != {"box", "confirmed"} or p["confirmed"] is not True:
             raise ManagerError("CONFIRM_" + command.upper(), "Explicit destructive lifecycle confirmation is required.")
         return command, [box_id(p["box"])], dict(p)
-    if command in ("start", "stop", "reconnect", "provision-github", "retry-create"):
+    if command == "capture-github":
+        from .credentials import git_identity
+        if (set(p) != {"box", "name", "email", "approved", "confirmed", "leave_stopped"}
+                or p["approved"] is not True or type(p["confirmed"]) is not bool
+                or type(p["leave_stopped"]) is not bool):
+            raise ManagerError("CONFIRM_CREDENTIAL", "Approve native credential capture and stop/start policy explicitly.")
+        git_identity(p["name"], p["email"])
+        return command, [box_id(p["box"])], dict(p)
+    if command == "provision-github":
+        if set(p) == {"box"}:
+            # Existing v1 requests remain readable; they never stop a running box.
+            return command, [box_id(p["box"])], dict(p)
+        if (set(p) != {"box", "generation", "confirmed", "leave_stopped"}
+                or type(p["generation"]) is not int or not 1 <= p["generation"] < 2**63
+                or type(p["confirmed"]) is not bool or type(p["leave_stopped"]) is not bool):
+            raise ManagerError("INVALID_ARGUMENT", "Invalid credential copy policy.")
+        return command, [box_id(p["box"])], dict(p)
+    if command in ("start", "stop", "reconnect", "retry-create"):
         if set(p) != {"box"}:
             raise ManagerError("INVALID_ARGUMENT", "Expected a box ID.")
         return command, [box_id(p["box"])], dict(p)
@@ -255,6 +272,9 @@ def recover(data: Path, state: State, operation: str) -> dict:
                     # recovery. Do not report that removed registration as
                     # rolled back, and retain the child outcome evidence.
                     retired = any(c["kind"] in ("delete", "rebuild") and c["status"] == "committed" for c in settled)
+                    published = any(c["status"] == "committed" and (
+                        c["kind"] == "provision-github" or
+                        "filesystem" in json.loads(c["payload_json"] or "{}")) for c in settled)
                     created = any(c["kind"] == "create" and c["status"] == "committed" for c in settled)
                     result = {"recovered": True, "children": [{"id": c["id"], "kind": c["kind"],
                                                                "status": c["status"]} for c in settled]}
@@ -266,7 +286,7 @@ def recover(data: Path, state: State, operation: str) -> dict:
                         result["credential_pending"] = profile is not None and box.credential_generation != profile.generation
                     save_result(state, operation, result,
                                 "failed" if result.get("credential_pending") else
-                                "committed" if retired or created else "rolled_back")
+                                "committed" if retired or created or published else "rolled_back")
                 except Exception:
                     with state.transaction():
                         transition(state, operation, "recovery_required")

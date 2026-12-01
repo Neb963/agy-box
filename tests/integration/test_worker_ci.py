@@ -110,6 +110,9 @@ class WorkerIntegration(unittest.TestCase):
     def submit(self, name, p):
         with State.open(DATA) as state:
             operation = sup.submit_guarded(DATA, state, {"command": name, "parameters": p})
+        return self.wait_operation(operation)
+
+    def wait_operation(self, operation):
         self.operations.append(operation)
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
@@ -170,3 +173,48 @@ class WorkerIntegration(unittest.TestCase):
         with State.open(DATA) as state:
             self.assertEqual(state.pending_count(), 0)
         print("PASS: actual installed systemd worker, sealed Git snapshot, independent conflict and successful destination, retained retry, Git index/HEAD/untracked/ignored fidelity")
+
+
+    def test_native_file_capture_distribution_busy_and_retry(self):
+        from agybox.credentials import public_status, submit_pending
+        from agybox.locking import box_locks
+        from agybox.errors import ManagerError
+        a, b, c = [self.box(name) for name in ("Credential source", "Destination", "Busy")]
+        start_isolated(DATA, a)
+        self.exec(a, "sh", "-c",
+                  "umask 077; mkdir -p ~/.config/gh; printf 'synthetic-native-fixture\\n' > ~/.config/gh/hosts.yml")
+        p = {"box": a.id, "name": "Synthetic author", "email": "synthetic@example.invalid",
+             "approved": True, "confirmed": False, "leave_stopped": True}
+        refused = self.submit("capture-github", p)
+        self.assertEqual(refused["status"], "failed")
+        self.assertEqual(refused["result"]["code"], "CONFIRM_STOP_START")
+        p["confirmed"] = True
+        captured = self.submit("capture-github", p)
+        self.assertEqual(captured["status"], "committed", captured)
+        with State.open(DATA) as state:
+            profile = public_status(state)
+            self.assertEqual(profile["profile"]["generation"], 1)
+            self.assertEqual(set(profile["pending"]), {b.id, c.id})
+            with box_locks(DATA / "locks", [c.id]):
+                batch = submit_pending(DATA, state, {"generation": 1, "confirmed": True, "leave_stopped": True})
+            entries = {row["box"]: row for row in batch["destinations"]}
+            self.assertEqual(entries[c.id]["code"], "BOX_BUSY")
+            operation = entries[b.id]["operation"]
+        copied = self.wait_operation(operation)
+        self.assertEqual(copied["status"], "committed", copied)
+        with State.open(DATA) as state:
+            self.assertEqual(public_status(state)["pending"], [c.id])
+        retry = self.submit("provision-github", {"box": c.id, "generation": 1,
+                                                "confirmed": False, "leave_stopped": True})
+        self.assertEqual(retry["status"], "committed", retry)
+        for box in (a, b, c):
+            start_isolated(DATA, box)
+            self.assertEqual(self.exec(box, "cat", "/home/agy/.config/gh/hosts.yml"), "synthetic-native-fixture\n")
+            self.assertEqual(self.exec(box, "stat", "-c", "%a:%u:%g", "/home/agy/.config/gh/hosts.yml").strip(),
+                             "600:1000:1000")
+            self.assertEqual(self.exec(box, "git", "config", "--get", "user.name").strip(), "Synthetic author")
+            stop_container(box)
+        with State.open(DATA) as state:
+            self.assertEqual(public_status(state)["pending"], [])
+            self.assertEqual(state.pending_count(), 0)
+        print("PASS: installed capture/distribution workers, one approved generation, busy box remains pending, independent retry")

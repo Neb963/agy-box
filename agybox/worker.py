@@ -39,7 +39,9 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
             box = lifecycle.retry_provision(data, state, p["box"], image(state))
         profile = credentials.current(state)
         if profile:
-            credentials.provision_locked(data, state, box, profile, label=_mount_label(box) or None)
+            outcome = credentials.provision_locked(data, state, box, profile, label=_mount_label(box) or None)
+            if outcome != "committed":
+                raise ManagerError("CREDENTIAL_PENDING", "Created box retained; credential copy remains pending.")
         return {"box": asdict(state.get_box(box.id))}
     if command == "delete":
         from .deletion import delete_box
@@ -55,8 +57,8 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
         return asdict(network.reconnect_box(data, state, p["box"]))
     if command == "switch-relay":
         return asdict(network.switch_relay(data, state, p["box"], p["relay"], confirmed=p["confirmed"]))
-    if command == "provision-github":
-        return {"status": credentials.provision(data, state, p["box"])}
+    if command in ("capture-github", "provision-github"):
+        return credentials.worker_change(data, state, command, p)
     raise ManagerError("INVALID_ARGUMENT", "Unsupported worker command.")
 
 
