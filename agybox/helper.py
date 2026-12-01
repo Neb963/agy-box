@@ -16,7 +16,7 @@ ROOT = Path("/var/lib/agy-box")
 
 
 def parse(argv: list[str]) -> tuple[str, str | None]:
-    if len(argv) == 1 and argv[0] in ("status", "list", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github"):
+    if len(argv) == 1 and argv[0] in ("status", "list", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile"):
         return argv[0], None
     if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover"):
         return argv[0], box_id(argv[1])
@@ -47,6 +47,8 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
         except (ValueError, UnicodeError):
             raise ManagerError("INVALID_ARGUMENT", "Invalid distribution policy.") from None
         return submit_pending(ROOT, state, policy)
+    if command == "reconcile" and value is None:
+        return supervisor.reconcile(ROOT, state)
     if command == "operation-status" and value is not None:
         return supervisor.status(state, value)
     if command == "cancel" and value is not None:

@@ -216,9 +216,15 @@ def recover(data: Path, state: State, operation: str) -> dict:
             raise ManagerError("BOX_BUSY", "Worker or its cgroup has not terminated.")
         with box_locks(data / "locks", boxes):
             records = children(state, operation)
-            cleanup(operation)
-            for child in records:
-                cleanup(child["id"])
+            try:
+                cleanup(data, operation)
+                for child in records:
+                    cleanup(data, child["id"])
+            except ManagerError:
+                if row["status"] not in TERMINAL:
+                    with state.transaction():
+                        transition(state, operation, "recovery_required")
+                raise
             if row["status"] not in TERMINAL:
                 try:
                     state.parent_operation = operation
@@ -295,6 +301,47 @@ def recover(data: Path, state: State, operation: str) -> dict:
                     state.parent_operation = None
             # Clear only the exact failed transient unit after journal completion
             # and verified worker/parser quiescence.
+            result = status(state, operation)
             if quiescent(operation):
-                _system(["/usr/bin/systemctl", "reset-failed", unit(operation)])
-            return status(state, operation)
+                query = _system(["/usr/bin/systemctl", "show", unit(operation), "--property=ActiveState"])
+                if query.stdout.strip() == b"ActiveState=failed":
+                    reset = _system(["/usr/bin/systemctl", "reset-failed", unit(operation)])
+                    if reset.returncode:
+                        result["cleanup_pending"] = True
+            return result
+
+
+def reconcile(data: Path, state: State) -> dict:
+    """First-launch reconciliation. Never interrupt an active worker."""
+    state.require_mutation_safe()
+    candidates = [row[0] for row in state.connection.execute(
+        "SELECT o.id FROM operations o JOIN operation_payloads p ON o.id=p.operation_id "
+        "WHERE o.status NOT IN ('committed','rolled_back','failed') "
+        "AND json_type(p.payload_json,'$.worker_request')='object' ORDER BY o.created_utc")]
+    failed = _system(["/usr/bin/systemctl", "list-units", "--all", "--type=service", "--state=failed",
+                      "--plain", "--no-legend", "--no-pager", "agy-box-op-*.service"])
+    if failed.returncode:
+        raise ManagerError("WORKER_UNCERTAIN", "Cannot enumerate failed operation units.")
+    for line in failed.stdout.decode("ascii", errors="replace").splitlines():
+        name = line.split()[0] if line.split() else ""
+        if not name.startswith("agy-box-op-") or not name.endswith(".service"):
+            continue
+        value = name[len("agy-box-op-"):-len(".service")]
+        try:
+            _row(state, value)
+        except ManagerError:
+            continue  # unknown or incompatible unit is not ours to remove
+        if value not in candidates:
+            candidates.append(value)
+    result = []
+    for value in candidates:
+        try:
+            if not quiescent(value):
+                result.append({"operation": value, "status": "active-or-uncertain"})
+                continue
+            result.append(recover(data, state, value))
+        except ManagerError as error:
+            result.append({"operation": value, "code": error.code})
+    # Any unsupported or orphaned nonterminal journal still blocks mutations
+    # to its affected box through require_box_idle.
+    return {"operations": result, "pending_operations": state.pending_count()}

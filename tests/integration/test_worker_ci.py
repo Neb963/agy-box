@@ -218,3 +218,52 @@ class WorkerIntegration(unittest.TestCase):
             self.assertEqual(public_status(state)["pending"], [])
             self.assertEqual(state.pending_count(), 0)
         print("PASS: installed capture/distribution workers, one approved generation, busy box remains pending, independent retry")
+
+
+    def test_recovery_proves_real_unit_and_parser_termination(self):
+        from agybox.errors import ManagerError
+        from agybox.journal import transition
+        from agybox.sandbox import _write_marker, _workers
+        from agybox.runtime import inspect_managed, STOPPED
+        a, unrelated = self.box("Interrupted"), self.box("Unrelated")
+        start_isolated(DATA, a)
+        start_isolated(DATA, unrelated)
+
+        def launch_fixture(value):
+            # A controlled interruption boundary: real systemd cgroup and
+            # child process, without executing an unrelated operation.
+            command("/usr/bin/systemd-run", "--unit=" + sup.unit(value),
+                    "--property=Type=exec", "--property=KillMode=control-group",
+                    "/usr/bin/sleep", "120")
+
+        with State.open(DATA) as state, patch("agybox.supervisor.launch", side_effect=launch_fixture):
+            operation = sup.submit_guarded(DATA, state, {"command": "stop", "parameters": {"box": a.id}})
+            self.operations.append(operation)
+            with state.transaction():
+                transition(state, operation, "active")
+            _write_marker(DATA, operation, None, replace=False)
+            parser = docker("create", "--network", "none", "--entrypoint", "/usr/bin/sleep",
+                            "--label", "io.agy-box.parser=true", "--label",
+                            "io.agy-box.operation-id=" + operation, self.image, "120").stdout.strip()
+            _write_marker(DATA, operation, parser, replace=True)
+            docker("start", parser)
+            with self.assertRaises(ManagerError) as error:
+                sup.recover(DATA, state, operation)
+            self.assertEqual(error.exception.code, "BOX_BUSY")
+            self.assertEqual(_workers(operation), [parser])
+            command("/usr/bin/systemctl", "kill", "--kill-whom=all", "--signal=SIGKILL", sup.unit(operation))
+            deadline = time.monotonic() + 15
+            while not sup.quiescent(operation) and time.monotonic() < deadline:
+                time.sleep(.1)
+            self.assertTrue(sup.quiescent(operation))
+            recovery = sup.reconcile(DATA, state)
+            self.assertEqual(recovery["pending_operations"], 0, recovery)
+            self.assertEqual(sup.status(state, operation)["status"], "rolled_back")
+            self.assertEqual(_workers(operation), [])
+            self.assertIn(inspect_managed(a), STOPPED)
+            self.assertEqual(inspect_managed(unrelated), "running")
+            self.assertFalse((DATA / "locks" / ("parser-" + operation + ".json")).exists())
+            self.assertNotEqual(command("/usr/bin/systemctl", "show", sup.unit(operation),
+                                        "--property=ActiveState", check=False).stdout.strip(), "ActiveState=failed")
+        stop_container(unrelated)
+        print("PASS: real active worker refusal, SIGKILL cgroup, operation parser removal and startup reconciliation")

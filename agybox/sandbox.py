@@ -9,7 +9,7 @@ import stat
 from .errors import ManagerError
 from .locking import private_dir
 from .model import box_id, container_id, new_id
-from .privatefile import fsync_dir
+from .privatefile import fsync_dir, read_private, write_private
 from .runtime import _docker_output, image_id, OPERATION_LABEL
 from .storage import GID, UID, private_root, read_fixed_file
 
@@ -72,11 +72,62 @@ def _workers(operation: str) -> list[str]:
     return values
 
 
-def cleanup(operation: str) -> None:
-    for value in _workers(operation):
+def _boot_id() -> str:
+    from .network_lifecycle import _boot_id as current
+    return current()
+
+
+def _marker(data: Path, operation: str) -> Path:
+    return private_dir(data / "locks") / ("parser-" + box_id(operation) + ".json")
+
+
+def _marker_value(data: Path, operation: str) -> dict | None:
+    try:
+        raw = read_private(_marker(data, operation), 4096)
+    except FileNotFoundError:
+        return None
+    try:
+        record = json.loads(raw)
+        if set(record) != {"boot", "container"} or type(record["boot"]) is not str:
+            raise ValueError()
+        if record["container"] is not None:
+            container_id(record["container"])
+        return record
+    except (TypeError, ValueError, ManagerError):
+        raise ManagerError("PARSER_UNCERTAIN", "Invalid parser launch journal.") from None
+
+
+def _write_marker(data: Path, operation: str, container: str | None, *, replace: bool) -> None:
+    write_private(_marker(data, operation),
+                  json.dumps({"boot": _boot_id(), "container": container}).encode("ascii"),
+                  replace=replace)
+
+
+def cleanup(data: Path, operation: str) -> None:
+    # Called only while the owning worker holds its locks, or after its
+    # verified death. A Docker create may outlive the client process.
+    record = _marker_value(data, operation)
+    values = _workers(operation)
+    if len(values) > 1:
+        raise ManagerError("PARSER_UNCERTAIN", "Multiple parsers for one launch intent; preserve them.")
+    if record is not None:
+        expected = record["container"]
+        if expected is None and not values and record["boot"] == _boot_id():
+            raise ManagerError("PARSER_UNCERTAIN", "Parser create submission remains ambiguous in this boot.")
+        if expected is not None and values and values != [expected]:
+            raise ManagerError("PARSER_UNCERTAIN", "Parser identity differs from its durable launch record.")
+        if expected is not None and not values:
+            found = _docker_output(["ps", "--all", "--quiet", "--no-trunc", "--filter", "id=" + expected])
+            if found.strip():
+                raise ManagerError("PARSER_UNCERTAIN", "Recorded parser exists without verified labels.")
+    for value in values:
         _docker_output(["rm", "--force", value], timeout=30)
     if _workers(operation):
         raise ManagerError("PARSER_UNCERTAIN", "An operation parser still exists; recovery required.")
+    if record is not None:
+        marker = _marker(data, operation)
+        marker.unlink()
+        fsync_dir(marker.parent)
 
 
 def run(data: Path, operation: str, image: str, mode: str, *,
@@ -90,8 +141,8 @@ def run(data: Path, operation: str, image: str, mode: str, *,
         raise ManagerError("INVALID_ARGUMENT", "Unsupported parser request.")
     work = _work(data, operation)
     source, scratch = _owned_area(work / "input"), _owned_area(work / "scratch")
-    if _workers(operation):
-        raise ManagerError("PARSER_UNCERTAIN", "Previous parser remains; reconcile before retry.")
+    if _marker_value(data, operation) is not None or _workers(operation):
+        raise ManagerError("PARSER_UNCERTAIN", "Previous parser intent remains; reconcile before retry.")
     argv = ["create", "--name", "agy-box-parser-" + new_id(), "--label", WORKER_LABEL + "=true",
             "--label", OPERATION_LABEL + "=" + box_id(operation), "--network", "none",
             "--user", "1000:1000", "--read-only", "--cap-drop", "ALL",
@@ -101,17 +152,19 @@ def run(data: Path, operation: str, image: str, mode: str, *,
             "--log-driver", "none", "--no-healthcheck",
             "--volume", f"{source}:/input:ro,Z", "--volume", f"{scratch}:/scratch:rw,Z",
             "--entrypoint", "/usr/bin/python3", image_id(image), "-I", PARSER, mode, str(limit)]
+    _write_marker(data, operation, None, replace=False)
     try:
         value = container_id(_docker_output(argv).decode("ascii").strip())
         if _workers(operation) != [value]:
             raise ManagerError("PARSER_UNCERTAIN", "Parser launch identity differs from its intent.")
+        _write_marker(data, operation, value, replace=True)
         try:
             _docker_output(["start", "--attach", value], timeout=180)
         except ManagerError:
             raise ManagerError("PARSER_FAILED", "Confined parser failed or timed out; no destination was committed.") from None
     finally:
         # Even a timed-out Docker create may have created a daemon-side object.
-        cleanup(operation)
+        cleanup(data, operation)
     with private_root(work) as root:
         raw = read_fixed_file(root, ("scratch", "result.json"), limit=65536, uid=UID)
     try:
