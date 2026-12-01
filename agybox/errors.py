@@ -50,3 +50,35 @@ def operation_failure(code):
     if isinstance(code, str) and code.endswith("UNCERTAIN"):
         return ("The operation outcome is not established.", "Keep data unchanged and use Retry recovery in Operations.")
     return ("The operation did not complete.", "Inspect its stable error code and Diagnostics before retrying.")
+
+
+def operation_description(record):
+    """A committed parent journal need not mean every requested outcome succeeded."""
+    status = record["status"]
+    result = record.get("result") or {}
+    if status not in ("committed", "failed", "rolled_back"):
+        return ("Recovery required" if status == "recovery_required" else
+                "Cancellation requested" if record.get("cancel_requested") else status.capitalize())
+    if result.get("code"):
+        return status.replace("_", " ").capitalize() + ": " + result["code"]
+    pieces = []
+    destinations = result.get("destinations", [])
+    if destinations:
+        succeeded = sum(row.get("status") == "committed" for row in destinations)
+        pieces.append(f"{succeeded}/{len(destinations)} destinations committed")
+    failed_restarts = sum(row.get("status") != "running" or
+                          row.get("authentication", "ready") != "ready"
+                          for row in result.get("restart", []))
+    if failed_restarts:
+        pieces.append(f"{failed_restarts} prior sessions not fully restored")
+    if record["kind"] in ("start", "reconnect", "switch-relay", "observe"):
+        observation = result.get("observation") or (result if record["kind"] == "observe" else {})
+        if observation.get("status"):
+            pieces.append("Relay: " + observation["status"])
+    if record["kind"] == "offline-start":
+        pieces.append("Explicitly offline")
+        if result.get("authentication") not in (None, "ready"):
+            pieces.append("Authentication: " + result["authentication"])
+    if result.get("retention_warnings"):
+        pieces.append("Backup retention needs attention")
+    return "; ".join(pieces) if pieces else status.replace("_", " ").capitalize()

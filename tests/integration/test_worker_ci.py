@@ -608,3 +608,23 @@ class WorkerIntegration(unittest.TestCase):
                 from agybox.runtime import verify_config
                 verify_config(DATA, new)
         print("PASS: SIGKILL before resource mutation and after acknowledgement recovers idempotently")
+
+
+    def test_explicit_offline_mode_preserved_after_workspace_change(self):
+        from agybox.network_lifecycle import verify_offline, offline_record
+        box = self.box("Offline rename")
+        started = self.submit("offline-start", {"box": box.id})
+        self.assertEqual(started["status"], "committed", started)
+        self.exec(box, "sh", "-c", "printf preserved > /workspace/before")
+        changed = self.submit("rename-file", {"box": box.id, "source": "before", "target": "after",
+                                             "confirmed": True, "leave_stopped": False})
+        self.assertEqual(changed["status"], "committed", changed)
+        self.assertEqual(changed["result"]["restart"][0]["offline"], True)
+        with State.open(DATA) as state:
+            registered = state.get_box(box.id)
+            self.assertTrue(offline_record(state, registered))
+            verify_offline(DATA, state, registered)
+        self.assertEqual(self.exec(box, "cat", "/workspace/after"), "preserved")
+        self.assertEqual(self.exec(box, "ip", "-4", "route", "show"), "")
+        self.assertEqual(self.submit("stop", {"box": box.id})["status"], "committed")
+        print("PASS: workspace operation preserves explicitly offline runtime, authentication and data")

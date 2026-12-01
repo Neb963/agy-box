@@ -100,3 +100,23 @@ class GuiTests(unittest.TestCase):
             self.assertIn("2048 MiB", w.status.get_text())
         finally:
             w.destroy()
+
+
+    def test_partial_outcome_visible_without_reopening_operations(self):
+        from agybox.errors import operation_description
+        app = Gtk.Application(application_id="io.agybox.TestProgress")
+        app.register(None)
+        w = Window(app, schedule=False)
+        try:
+            record = {"id": new_id(), "kind": "transfer", "status": "committed",
+                      "boxes": [], "result": {"destinations": [
+                          {"status": "committed"}, {"status": "failed", "code": "CONFLICT"}],
+                          "restart": [{"status": "not-restored", "code": "VPN_NOT_VERIFIED"}]}}
+            w.accept_overview([], [record])
+            self.assertIn("1/2 destinations committed", w.operation_notice.get_text())
+            self.assertIn("1 prior sessions not fully restored", operation_description(record))
+            record["status"] = "recovery_required"
+            w.accept_overview([], [record])
+            self.assertIn("1 need recovery", w.operation_notice.get_text())
+        finally:
+            w.destroy()

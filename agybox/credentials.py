@@ -228,8 +228,7 @@ def worker_change(data: Path, state: State, command: str, p: dict) -> dict:
     durable worker so a busy box cannot prevent independent copies.
     """
     from .network_lifecycle import _stop_locked
-    from .runtime import inspect_managed, STOPPED
-    from .transfers import _restore_running
+    from .transfers import _before_stop, _restore_running
     from .supervisor import cancelled
     box = state.get_box(p["box"])
     state.require_box_idle(box.id)
@@ -243,12 +242,8 @@ def worker_change(data: Path, state: State, command: str, p: dict) -> dict:
             return {"status": "unchanged", "generation": profile.generation, "restart": []}
     if cancelled(state, state.parent_operation):
         raise ManagerError("CANCELLED", "Credential operation cancelled.")
-    runtime = inspect_managed(box)
-    running = runtime == "running"
-    if not running and runtime not in STOPPED:
-        raise ManagerError("RUNTIME_STATE", "Credential changes require a stopped or running managed box.")
-    if running and not p.get("confirmed", False):
-        raise ManagerError("CONFIRM_STOP_START", "Confirm stop/start of the affected box.")
+    previous = _before_stop(data, state, state.parent_operation, [box], p)
+    running = box.id in previous
     if running:
         _stop_locked(data, state, box)
     restart = []
@@ -261,7 +256,7 @@ def worker_change(data: Path, state: State, command: str, p: dict) -> dict:
             raise ManagerError("CREDENTIAL_PENDING", "Credential copy cancelled; retry if still pending.")
     finally:
         if running and not p.get("leave_stopped", False):
-            restart = _restore_running(data, state, [box.id])
+            restart = _restore_running(data, state, previous)
     return {"status": status, "profile": profile.public(), "restart": restart}
 
 

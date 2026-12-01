@@ -92,7 +92,8 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
     if command == "operations" and value is None:
         rows = state.connection.execute(
             "SELECT o.id FROM operations o JOIN operation_payloads p ON o.id=p.operation_id "
-            "WHERE json_type(p.payload_json,'$.worker_request')='object' ORDER BY o.created_utc DESC LIMIT 100")
+            "WHERE json_type(p.payload_json,'$.worker_request')='object' "
+            "ORDER BY o.status IN ('intent','active','recovery_required') DESC,o.created_utc DESC LIMIT 100")
         return {"operations": [supervisor.status(state, row[0]) for row in rows]}
     if command == "disk-space" and value is None:
         from .diagnostics import storage_status

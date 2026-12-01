@@ -103,29 +103,41 @@ def _persist(state: State, operation: str, **updates) -> None:
         state.connection.execute("UPDATE operations SET updated_utc=? WHERE id=?", (utc_now(), operation))
 
 
-def _before_stop(data: Path, state: State, operation: str, boxes: list[Box], p: dict) -> list[str]:
-    running = []
+def _before_stop(data: Path, state: State, operation: str, boxes: list[Box], p: dict) -> dict[str, bool]:
+    from .network_lifecycle import offline_record
+    running = {}
     for box in boxes:
         status = inspect_managed(box)
         if status == "running":
-            running.append(box.id)
+            running[box.id] = offline_record(state, box)
         elif status not in STOPPED:
             raise ManagerError("BOX_STATE", "All selected boxes must have a known runtime state.")
     if running and not p["confirmed"]:
         raise ManagerError("CONFIRM_STOP_START", "Confirm stopping affected running boxes and their sessions.")
-    _persist(state, operation, prior_running=running)
+    _persist(state, operation, prior_running=list(running),
+             prior_offline=[identifier for identifier, offline in running.items() if offline])
     return running
 
 
-def _restore_running(data: Path, state: State, running: list[str]) -> list[dict]:
-    from .network_lifecycle import _start_locked
+def _restore_running(data: Path, state: State, running: dict[str, bool]) -> list[dict]:
+    from .network_lifecycle import _start_locked, offline_start, verify_offline
     result = []
-    for identifier in running:
+    for identifier, offline in running.items():
         try:
             state.require_box_idle(identifier)
             box = state.get_box(identifier)
             if inspect_managed(box) == "running":
-                result.append({"box": identifier, "status": "running"})
+                if offline:
+                    verify_offline(data, state, box)
+                result.append({"box": identifier, "status": "running", "offline": offline})
+                continue
+            if offline:
+                # A storage or credential operation must not silently turn
+                # an explicitly disconnected box into a VPN-connected box.
+                restored = offline_start(data, state, identifier)
+                result.append({"box": identifier, "status": restored["docker_state"],
+                               "observation": restored["observation"]["status"],
+                               "offline": True, "authentication": restored["authentication"]})
                 continue
             restored = _start_locked(data, state, box)
             result.append({"box": identifier, "status": restored.docker_state,

@@ -240,6 +240,8 @@ class Window(Gtk.ApplicationWindow):
         self.add(layout)
         self.message = label("Loading managed boxes…")
         layout.pack_start(self.message, False, False, 0)
+        self.operation_notice = label("")
+        layout.pack_start(self.operation_notice, False, False, 0)
         self.log_warning = label("")
         layout.pack_start(self.log_warning, False, False, 0)
         self.catalog_notice, self.disk_notice = label(""), label("")
@@ -747,6 +749,10 @@ class Window(Gtk.ApplicationWindow):
             if code:
                 observed, action = operation_failure(code)
                 text = code + "\n" + observed + "\n" + action + "\n\n"
+            for item in result.get("destinations", []) + result.get("restart", []):
+                if item.get("code"):
+                    observed, action = operation_failure(item["code"])
+                    text += f"{item.get('box', 'Box')}: {item['code']}\n{observed}\n{action}\n\n"
             d = Gtk.Dialog(title="Operation details", transient_for=self, modal=True)
             d.set_default_size(760, 440)
             d.add_button("Close", Gtk.ResponseType.CLOSE)
@@ -782,10 +788,18 @@ class Window(Gtk.ApplicationWindow):
         self.operation_store = None
 
     def update_operations(self):
+        from .errors import operation_description
+        active = sum(o["status"] in ("intent", "active") for o in self.operations)
+        recovery = sum(o["status"] == "recovery_required" for o in self.operations)
+        latest = self.operations[0] if self.operations else None
+        message = f"Operations: {active} active · {recovery} need recovery"
+        if latest:
+            message += f" · Latest {latest['kind']}: {operation_description(latest)}"
+        self.operation_notice.set_text(message)
         if self.operation_store is None:
             return
         # Avoid clearing the selected row on every unchanged poll.
-        values = [(o["id"], o["kind"], o["status"],
+        values = [(o["id"], o["kind"], operation_description(o),
                    ", ".join(self.rows.get(v, {}).get("box", {}).get("name", v) for v in o["boxes"]),
                    json.dumps(o["result"], ensure_ascii=True)[:1000] if o.get("result") is not None else "")
                   for o in self.operations]
