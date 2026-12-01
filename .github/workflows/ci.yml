@@ -98,3 +98,19 @@ jobs:
           persist-credentials: false
       - name: Headless keyring persistence and real PTY chain
         run: python3 -u tests/probes/compatibility.py ci
+  fedora-feasibility:
+    # Heavy guest probe is explicit, not a generic Ubuntu test.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, 'probe(fedora)'))
+    needs: static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install guest probe tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils acl
+      - name: Verify and boot actual Fedora 43 cloud image
+        run: bash tests/probes/fedora_vm.sh

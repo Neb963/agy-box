@@ -1,0 +1,148 @@
+#!/bin/bash
+# Signature-verified, disposable Fedora Cloud guest. No owner credentials or
+# host paths are passed through to the guest. This is not KDE acceptance.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+test "$(id -u)" != 0
+tmp=$(mktemp -d)
+pid=
+acl_changed=
+cleanup() {
+  status=$?
+  trap - EXIT ERR
+  set +e
+  if [[ -n $pid ]]; then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
+  if [[ -n $acl_changed ]]; then sudo setfacl -x "u:$(id -u)" /dev/kvm; fi
+  rm -rf -- "$tmp"
+  exit "$status"
+}
+trap cleanup EXIT
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+  sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+  acl_changed=1
+fi
+python3 tests/probes/fedora_feasibility.py
+cd "$tmp"
+chmod 0700 .
+image=Fedora-Cloud-Base-Generic-43-1.6.x86_64.qcow2
+checks=Fedora-Cloud-43-1.6-x86_64-CHECKSUM
+# Fedora Project publishes this exact release-key fingerprint at
+# https://fedoraproject.org/en/security/ . Only this key can authenticate
+# the release checksum, even if the key bundle contains other releases.
+fingerprint=C6E7F081CF80E13146676E88829B606631645531
+curl_secure() {
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 15 --max-time 300 --retry 1 "$@"
+}
+curl_secure https://fedoraproject.org/fedora.gpg -o fedora.gpg
+mkdir -m 0700 gnupg
+gpg --batch --homedir "$tmp/gnupg" --import fedora.gpg >/dev/null 2>&1
+gpg --batch --homedir "$tmp/gnupg" --export "$fingerprint" > fedora43.gpg
+test -s fedora43.gpg
+gpg --batch --show-keys --with-colons fedora43.gpg | grep -q "$fingerprint"
+for origin in \
+  https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/x86_64/images \
+  https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/43/Cloud/x86_64/images; do
+  if curl_secure "$origin/$checks" -o "$checks" &&
+     curl_secure "$origin/$image" -o "$image"; then
+    break
+  fi
+  rm -f -- "$checks" "$image"
+done
+test -s "$checks" && test -s "$image"
+gpgv --keyring "$tmp/fedora43.gpg" --output verified-checksums "$checks"
+sha256sum --check --ignore-missing verified-checksums
+# Only a verified image is opened by QEMU. Expand its virtual capacity
+# and attach a separate empty disk for actual Btrfs tests.
+qemu-img resize "$image" 12G
+truncate -s 1G btrfs.raw
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/guest-key"
+{
+  printf '#cloud-config\nusers:\n  - default\nssh_pwauth: false\nssh_authorized_keys:\n'
+  printf '  - %s\n' "$(cat "$tmp/guest-key.pub")"
+} > user-data
+printf 'instance-id: agybox-fedora-ci\nlocal-hostname: agybox-fedora-ci\n' > meta-data
+cloud-localds seed.iso user-data meta-data
+qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 3072 -smp 2 \
+  -drive "file=$image,if=virtio,format=qcow2" \
+  -drive file=seed.iso,if=virtio,format=raw,readonly=on \
+  -drive file=btrfs.raw,if=virtio,format=raw \
+  -netdev user,id=net,hostfwd=tcp:127.0.0.1:22222-:22 \
+  -device virtio-net-pci,netdev=net -display none -serial file:serial.log \
+  -no-reboot >qemu.log 2>&1 &
+pid=$!
+ssh_guest() {
+  ssh -q -T -i "$tmp/guest-key" -p 22222 -o BatchMode=yes \
+    -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+    -o UserKnownHostsFile="$tmp/known-hosts" -o ConnectTimeout=4 \
+    fedora@127.0.0.1 "$@"
+}
+ready=
+for attempt in $(seq 1 90); do
+  kill -0 "$pid" || { echo "Fedora VM exited before SSH became ready" >&2; tail -20 qemu.log; exit 1; }
+  if ssh_guest true; then ready=1; break; fi
+  sleep 2
+done
+test -n "$ready" || { echo "Fedora VM SSH readiness timed out" >&2; exit 1; }
+ssh_guest 'sudo -n bash -s' <<'GUEST'
+set -euo pipefail
+. /etc/os-release
+test "$ID" = fedora && test "$VERSION_ID" = 43
+test "$(uname -m)" = x86_64
+test "$(getenforce)" = Enforcing
+echo "PASS: booted Fedora $VERSION_ID x86_64 with SELinux enforcing"
+python3 --version
+sudo -n dnf -y --setopt=install_weak_deps=False install \
+  moby-engine docker-cli iproute wireguard-tools nftables rsync sudo \
+  python3 python3-gobject gtk3 vte291 ca-certificates systemd container-selinux \
+  policycoreutils libselinux-utils btrfs-progs
+python3 - <<'PY'
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Vte", "2.91")
+from gi.repository import Gtk, Vte
+print("PASS: native GTK 3 and VTE 2.91 imports")
+PY
+test "$(getenforce)" = Enforcing
+systemctl start docker
+docker info --format 'Docker security: {{json .SecurityOptions}}; cgroups: {{.CgroupVersion}}'
+# The third virtio disk (vdc) is the empty 1GiB Btrfs fixture.
+test "$(blockdev --getsize64 /dev/vdc)" = 1073741824
+test -z "$(lsblk -n -o FSTYPE /dev/vdc | tr -d '[:space:]')"
+mkfs.btrfs -q /dev/vdc
+mkdir /mnt/agybox-btrfs
+mount /dev/vdc /mnt/agybox-btrfs
+python3 - <<'PY'
+import errno
+import os
+from pathlib import Path
+root = Path("/mnt/agybox-btrfs")
+(root / "a").mkdir()
+(root / "b").mkdir()
+(root / "a" / "value").write_text("synthetic")
+os.rename(root / "a" / "value", root / "b" / "value")
+assert (root / "b" / "value").read_text() == "synthetic"
+for path in (root / "a", root / "b"):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    os.fsync(fd)
+    os.close(fd)
+print("PASS: Btrfs same-domain cross-directory rename and directory fsync")
+PY
+btrfs subvolume create /mnt/agybox-btrfs/other
+python3 - <<'PY'
+import errno
+import os
+from pathlib import Path
+root = Path("/mnt/agybox-btrfs")
+try:
+    os.rename(root / "b" / "value", root / "other" / "value")
+except OSError as error:
+    assert error.errno == errno.EXDEV, error
+else:
+    raise AssertionError("unexpected cross-subvolume rename")
+print("PASS: Btrfs cross-subvolume rename rejected with EXDEV")
+PY
+umount /mnt/agybox-btrfs
+test "$(getenforce)" = Enforcing
+echo "PASS: disposable Fedora package and storage feasibility; not owner KDE acceptance"
+GUEST
