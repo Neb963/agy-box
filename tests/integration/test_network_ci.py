@@ -5,6 +5,7 @@ and contains only synthetic services. No provider account or key is used.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
 import os
@@ -17,14 +18,16 @@ import time
 import unittest
 from unittest.mock import patch
 
+from agybox.errors import ManagerError
 from agybox.lifecycle import provision_box
+from agybox import network_lifecycle as lifecycle
 from agybox.model import new_id
 from agybox.netns import (IP, WG, configure_tunnel, device_public_key, host_addresses,
                           pin_namespace, recent_handshake, release_namespace, remove_tunnel,
                           namespace_links, firewall_digest, verify_tunnel)
-from agybox.relay import Relay
+from agybox.relay import Catalog, CatalogStatus, Observation, Relay
 from agybox.resolver import replace_resolver
-from agybox.runtime import image_id, start_isolated, stop_container
+from agybox.runtime import image_id, inspect_managed, start_isolated, stop_container, STOPPED
 from agybox.state import State
 from agybox.wireguard_config import Device
 
@@ -140,6 +143,8 @@ class NetworkIntegration(unittest.TestCase):
         self.box = None
         self.namespace = None
         self.processes = []
+        self.peers = []
+        self.managed = []
         self.addCleanup(self.cleanup_fixture)
 
     def ip(self, *args):
@@ -176,24 +181,53 @@ class NetworkIntegration(unittest.TestCase):
                 # Exact test-owned handle/name only; preserve product rejection.
                 command(IP, "netns", "delete", self.namespace.name, check=False)
                 command(IP, "link", "delete", self.namespace.interface, check=False)
-        command(IP, "netns", "delete", self.peer, check=False)
-        command(IP, "link", "delete", self.host_if, check=False)
+        for box in self.managed:
+            # Each identity was created by this fixture. Clean only its own
+            # recorded tunnel, then its exact container.
+            with State.open(self.root) as state:
+                row = state.connection.execute("SELECT * FROM network_resources WHERE box_id=?", (box.id,)).fetchone()
+                if row:
+                    ns = lifecycle._ns(row)
+                    try:
+                        remove_tunnel(ns)
+                    except ManagerError:
+                        pass
+                    command(DOCKER, "rm", "-f", box.container, check=False)
+                    try:
+                        release_namespace(ns)
+                    except ManagerError:
+                        command(IP, "netns", "delete", ns.name, check=False)
+                        command(IP, "link", "delete", ns.interface, check=False)
+                else:
+                    command(DOCKER, "rm", "-f", box.container, check=False)
+        for peer, host_if in reversed(self.peers):
+            command(IP, "netns", "delete", peer, check=False)
+            command(IP, "link", "delete", host_if, check=False)
 
-    def create_peer(self):
+    def create_peer(self, *, index=0, client_private=None):
+        if index:
+            suffix = secrets.token_hex(4)
+            self.peer, self.host_if, self.peer_if = "agy-ci-" + suffix, "ah" + suffix, "ap" + suffix
+        self.peers.append((self.peer, self.host_if))
+        host_address = f"198.18.0.{4*index+1}"
+        endpoint = f"198.18.0.{4*index+2}"
+        hostname = f"synthetic-wg-{index+1:03}"
         self.ip("netns", "add", self.peer)
         self.ip("link", "add", self.host_if, "type", "veth", "peer", "name", self.peer_if)
         self.ip("link", "set", self.peer_if, "netns", self.peer)
         self.ip("link", "set", self.host_if, "mtu", "1380", "up")
-        self.ip("address", "add", "198.18.0.1/30", "dev", self.host_if)
-        self.ip("address", "add", HOST_ASSIGNED + "/32", "dev", self.host_if)
+        self.ip("address", "add", host_address + "/30", "dev", self.host_if)
+        if index == 0:
+            self.ip("address", "add", HOST_ASSIGNED + "/32", "dev", self.host_if)
         self.peer_run(IP, "link", "set", self.peer_if, "mtu", "1380", "up")
-        self.peer_run(IP, "address", "add", UNDERLAY + "/30", "dev", self.peer_if)
+        self.peer_run(IP, "address", "add", endpoint + "/30", "dev", self.peer_if)
         self.peer_run(IP, "link", "set", "lo", "up")
         self.peer_run(IP, "link", "add", "wgpeer", "type", "wireguard")
         private = command(WG, "genkey").stdout
         public = command(WG, "pubkey", data=private).stdout.decode().strip()
-        client_private = command(WG, "genkey").stdout.decode().strip()
-        device = Device(client_private, CLIENT + "/32", None, (DNS,), public, UNDERLAY, PORT, False)
+        if client_private is None:
+            client_private = command(WG, "genkey").stdout.decode().strip()
+        device = Device(client_private, CLIENT + "/32", None, (DNS,), public, endpoint, PORT, False)
         self.peer_run(WG, "set", "wgpeer", "listen-port", str(PORT),
                       "private-key", "/dev/stdin", "peer", device_public_key(device),
                       "allowed-ips", CLIENT + "/32", data=private)
@@ -202,7 +236,8 @@ class NetworkIntegration(unittest.TestCase):
         self.peer_run(IP, "link", "set", "wgpeer", "mtu", "1280", "up")
         self.peer_run(IP, "route", "add", CLIENT + "/32", "dev", "wgpeer")
         self.assertEqual(self.peer_run(IP, "-4", "route", "show", "default").stdout, b"")
-        server = subprocess.Popen([IP, "netns", "exec", self.peer, sys.executable, "-c", SERVER],
+        server = subprocess.Popen([IP, "netns", "exec", self.peer, sys.executable, "-c",
+                                   SERVER.replace("agy-box-synthetic", hostname)],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.processes.append(server)
         for _ in range(100):
@@ -213,7 +248,7 @@ class NetworkIntegration(unittest.TestCase):
             time.sleep(0.1)
         else:
             self.fail("Synthetic service was not ready: " + self.peer_run("/usr/bin/ss", "-ltn").stdout.decode())
-        return device, Relay("synthetic-wg-001", "Fixture", "Fixture", True, UNDERLAY, None, public)
+        return device, Relay(hostname, "Fixture", "Fixture", True, endpoint, None, public)
 
     def capture(self, name, *prefix, interface):
         path = Path(self.tmp.name) / name
@@ -309,3 +344,82 @@ class NetworkIntegration(unittest.TestCase):
         self.assertEqual(self.ip("-j", "-4", "route", "show", "default").stdout, default_before)
         self.assertEqual(self.ip("-j", "-6", "route", "show", "default").stdout, ipv6_default_before)
         print("PASS: real host-born WireGuard, reduced underlay MTU, private DNS, IPv6 disabled, blocked host/private/non-DNS traffic, encrypted packet capture and no fallback after removal")
+
+    def test_real_multi_box_orchestration(self):
+        defaults = self.ip("-j", "-4", "route", "show", "default").stdout
+        defaults6 = self.ip("-j", "-6", "route", "show", "default").stdout
+        device, first = self.create_peer()
+        first_if = self.host_if
+        _, second = self.create_peer(index=1, client_private=device.private_key)
+        catalog = CatalogStatus(Catalog((first, second), ((PORT, PORT),)), int(time.time()), False)
+
+        def request(box):
+            return command(DOCKER, "exec", "--user", "1000:1000", box.container,
+                           "/usr/bin/curl", "--disable", "--noproxy", "*",
+                           "--connect-timeout", "3", "--max-time", "10", "-fsS",
+                           f"http://{PUBLIC_SERVICE}:8080/").stdout
+
+        def synthetic_probe(box):
+            # Replace only the external provider observation endpoint.
+            # Each peer serves its own identity via a real encrypted path.
+            # This is NOT a positive Mullvad observation.
+            payload = request(box)
+            hostname = payload.splitlines()[0].decode("ascii")
+            return Observation("Verified" if hostname == box.relay else "Mismatch",
+                               PUBLIC_SERVICE, hostname)
+
+        with State.open(self.root) as state, \
+             patch("agybox.lifecycle.require_daemon_compatible"), \
+             patch("agybox.network_lifecycle.require_daemon_compatible"), \
+             patch("agybox.network_lifecycle.catalog_status", return_value=catalog), \
+             patch("agybox.network_lifecycle.read_device", return_value=device), \
+             patch("agybox.network_lifecycle.probe_connection", side_effect=synthetic_probe):
+            for name, relay in (("First", first), ("Second", second), ("Duplicate", first)):
+                self.managed.append(provision_box(self.root, state, name, relay.hostname,
+                                                   self.image, cpus=1, memory_mib=512))
+            a, b, c = self.managed
+            self.assertEqual(lifecycle.start_box(self.root, state, a.id).observation.status, "Verified")
+            self.assertEqual(lifecycle.start_box(self.root, state, b.id).observation.status, "Verified")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fa, fb = pool.submit(request, a), pool.submit(request, b)
+                self.assertTrue(fa.result().startswith(first.hostname.encode() + b"\n"))
+                self.assertTrue(fb.result().startswith(second.hostname.encode() + b"\n"))
+            self.assertEqual(state.connection.execute("SELECT count(*) FROM relay_reservations").fetchone()[0], 2)
+            with self.assertRaises(ManagerError) as error:
+                lifecycle.start_box(self.root, state, c.id)
+            self.assertEqual(error.exception.code, "RELAY_BUSY")
+            self.assertIn(inspect_managed(c), STOPPED)
+            self.assertEqual(lifecycle.observe_box(self.root, state, a.id).status, "Verified")
+            # A host address change refreshes the box firewall before observation.
+            self.ip("address", "add", "93.184.216.36/32", "dev", first_if)
+            self.assertEqual(lifecycle.observe_box(self.root, state, a.id).status, "Verified")
+            hosts = state.connection.execute("SELECT hosts_json FROM network_resources WHERE box_id=?", (a.id,)).fetchone()[0]
+            self.assertIn("93.184.216.36", json.loads(hosts))
+            with self.assertRaises(ManagerError) as error:
+                lifecycle.switch_relay(self.root, state, b.id, first.hostname)
+            self.assertEqual(error.exception.code, "CONFIRM_STOP_START")
+            self.assertEqual(inspect_managed(b), "running")
+            with self.assertRaises(ManagerError) as error:
+                lifecycle.switch_relay(self.root, state, b.id, first.hostname, confirmed=True)
+            self.assertEqual(error.exception.code, "RELAY_BUSY")
+            self.assertEqual(state.get_box(b.id).relay, second.hostname)
+            self.assertIn(inspect_managed(b), STOPPED)
+            self.assertEqual(lifecycle.reconnect_box(self.root, state, a.id).observation.status, "Verified")
+            lifecycle.stop_box(self.root, state, a.id)
+            switched = lifecycle.switch_relay(self.root, state, b.id, first.hostname)
+            self.assertEqual(switched.docker_state, "stopped")
+            self.assertEqual(state.get_box(b.id).relay, first.hostname)
+            self.assertEqual(lifecycle.start_box(self.root, state, b.id).observation.status, "Verified")
+            self.assertTrue(request(b).startswith(first.hostname.encode() + b"\n"))
+            lifecycle.stop_box(self.root, state, b.id)
+            # An external identity mismatch must not publish a running box.
+            with patch("agybox.network_lifecycle.probe_connection", return_value=Observation("Mismatch")):
+                failed = lifecycle.start_box(self.root, state, c.id)
+            self.assertEqual(failed.observation.status, "Mismatch")
+            self.assertIn(inspect_managed(c), STOPPED)
+            for table in ("network_resources", "relay_reservations", "runtime_reservations"):
+                self.assertEqual(state.connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+            self.assertEqual(state.pending_count(), 0)
+        self.assertEqual(self.ip("-j", "-4", "route", "show", "default").stdout, defaults)
+        self.assertEqual(self.ip("-j", "-6", "route", "show", "default").stdout, defaults6)
+        print("PASS: two real concurrent synthetic peer paths, duplicate peer admission, host-address refresh, stop/reconnect/relay switch, mismatch cleanup")

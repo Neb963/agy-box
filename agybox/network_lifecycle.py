@@ -225,7 +225,8 @@ def _start_locked(root: Path, state: State, box: Box, *, kind: str = "start",
     require_daemon_compatible()
     status = inspect_managed(box)
     if status == "running" and previous is None:
-        return StartResult(None, status, _observe_locked(root, state, box))
+        observation = _observe_locked(root, state, box)
+        return StartResult(None, inspect_managed(box), observation)
     if status not in STOPPED:
         raise ManagerError("RUNTIME_STATE", "Box is not in a verified stopped state.")
     catalog = catalog_status(root).catalog
@@ -322,12 +323,14 @@ def switch_relay(root: Path, state: State, value: str, selected: str, *,
         status = inspect_managed(box)
         if status in STOPPED:
             if _resource(state, box) or state.connection.execute(
-                    "SELECT 1 FROM runtime_reservations WHERE box_id=?", (box.id,)).fetchone():
+                    "SELECT 1 FROM runtime_reservations WHERE box_id=?", (box.id,)).fetchone() or state.connection.execute(
+                    "SELECT 1 FROM relay_reservations WHERE box_id=?", (box.id,)).fetchone():
                 raise ManagerError("RECOVERY_REQUIRED", "Reconcile stopped runtime resources before changing relay.")
             with admission_lock(root / "locks"), state.transaction():
                 operation = record_intent(state, "switch-relay", [box.id],
                                           {"relay": selected, "previous_relay": box.relay})
                 state.connection.execute("UPDATE boxes SET relay=? WHERE id=?", (selected, box.id))
+                _store_observation(state, replace(box, relay=selected), Observation("Offline"))
                 transition(state, operation, "committed")
             return StartResult(operation, "stopped", Observation("Offline"))
         if status != "running" or not confirmed:
@@ -341,8 +344,11 @@ def _observe_locked(root: Path, state: State, box: Box) -> Observation:
     if status in STOPPED:
         return Observation("Offline")
     row = _resource(state, box)
-    if status != "running" or not row or row["phase"] != "configured" or row["boot_id"] != _boot_id():
+    if status != "running":
         return Observation("Unknown")
+    if not row or row["phase"] != "configured" or row["boot_id"] != _boot_id():
+        _stop_locked(root, state, box)
+        return Observation("Offline")
     try:
         namespace = _ns(row)
         verify_current_namespace(box, namespace)
