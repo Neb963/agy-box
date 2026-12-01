@@ -26,6 +26,9 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
     from . import credentials, lifecycle, network_lifecycle as network
     from .relay import catalog_status
     from .resolver import _mount_label
+    if command == "transfer":
+        from .transfers import run
+        return run(data, state, state.parent_operation, p, image(state))
     if command == "create":
         catalog_status(data).catalog.require_active(p["relay"])
         box = lifecycle.provision_box(data, state, p["name"], p["relay"], image(state),

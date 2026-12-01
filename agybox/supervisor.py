@@ -32,6 +32,10 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
     command, p = raw["command"], raw["parameters"]
     if type(command) is not str or type(p) is not dict:
         raise ManagerError("INVALID_ARGUMENT", "Invalid worker request.")
+    if command == "transfer":
+        from .transfers import validate
+        boxes, parameters = validate(p)
+        return command, boxes, parameters
     if command == "create":
         expected = {"name", "relay", "memory_mib", "cpus"}
         if not initial:

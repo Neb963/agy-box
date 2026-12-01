@@ -57,3 +57,5 @@ G2/G4/G5: owner-authorized simultaneous shared-key tunnels, native AGY login/per
 G8: the real catalog/port and off-VPN payload evidence is frozen. The negative response omits relay hostname. Positive selected-relay identity and DNS behavior still require authorized live evidence; never fabricate a positive fixture or weaken fail-closed verification.
 
 Continue P1-P11 without stopping for the explicitly deferred live checks; preserve them as release gates.
+
+- [ ] P4b: Implemented one sealed snapshot and independently journaled destination transactions, explicit replacement, retained-snapshot retry, and prior-running-state restoration. Real multi-destination Git and failure/retry tests pending. Parent cancellation is now serialized with durable destination commit entry.

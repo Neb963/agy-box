@@ -476,7 +476,8 @@ def commit(state: State, operation: str, roots: tuple[Root, Root, Root], *,
     for root, expected in zip(roots, record["roots"], strict=True):
         _same(root, expected)
     target, stage, backup = roots
-    cancel = state.connection.execute("SELECT cancel_requested FROM operations WHERE id=?", (operation,)).fetchone()[0]
+    cancel = state.connection.execute("SELECT MAX(cancel_requested) FROM operations WHERE id IN (?, ?)",
+                                      (operation, state.parent_operation)).fetchone()[0]
     if cancel:
         return recover(state, operation, roots)
     # Validate every target/stage before any destination mutation.
@@ -491,7 +492,16 @@ def commit(state: State, operation: str, roots: tuple[Root, Root, Root], *,
         if item["new"] is not None:
             verify_stage(stage, slot, item["fingerprint"], label=record["label"], sync=True)
     record["phase"] = "committing"
-    _save(state, operation, payload)
+    # Final cancellation check and durable commit entry are serialized.
+    with state.transaction():
+        cancel = state.connection.execute("SELECT MAX(cancel_requested) FROM operations WHERE id IN (?, ?)",
+                                          (operation, state.parent_operation)).fetchone()[0]
+        if not cancel:
+            state.connection.execute("UPDATE operation_payloads SET payload_json=? WHERE operation_id=?",
+                                     (json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")), operation))
+            state.connection.execute("UPDATE operations SET updated_utc=? WHERE id=?", (utc_now(), operation))
+    if cancel:
+        return recover(state, operation, roots)
     boundary("committing")
     try:
         for item in record["targets"]:
