@@ -44,7 +44,8 @@ def _backup(state, operation, identifier, index):
         raise ManagerError("BACKUP_UNAVAILABLE", "Only settled backups belonging to the selected box may be restored.")
     try:
         item = record["targets"][index]
-        if item["index"] != index or item["skip"] or item["old"] is None or item["path"][0] != "workspace":
+        if (item["index"] != index or item["skip"] or item["old"] is None or item["path"][0] != "workspace"
+                or index in record.get("purged_targets", [])):
             raise ValueError()
     except (ValueError, IndexError, KeyError, TypeError):
         raise ManagerError("BACKUP_UNAVAILABLE", "Backup is not a workspace item.") from None
@@ -60,7 +61,8 @@ def history(data, state, identifier):
         "ORDER BY o.created_utc DESC LIMIT 128", (identifier,)):
         record = json.loads(row["payload_json"])["filesystem"]
         for item in record["targets"]:
-            if item["skip"] or item["old"] is None or item["path"][0] != "workspace":
+            if (item["skip"] or item["old"] is None or item["path"][0] != "workspace"
+                    or item["index"] in record.get("purged_targets", [])):
                 continue
             if len(result) >= 512:
                 return {"backups": result, "limited": True}

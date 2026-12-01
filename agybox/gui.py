@@ -224,6 +224,7 @@ class Window(Gtk.ApplicationWindow):
         header.pack_start(button("+ New box", lambda _: self.create()))
         header.pack_end(button("Settings", lambda _: self.settings()))
         header.pack_end(button("Operations", lambda _: self.operation_window()))
+        header.pack_end(button("Backups", lambda _: self.request(lambda: self.transport("backups"), self.backup_window)))
         header.pack_end(button("Diagnostics", lambda _: self.request(lambda: self.transport("doctor"), self.diagnostic_preview)))
         layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, margin=8)
         self.add(layout)
@@ -267,6 +268,37 @@ class Window(Gtk.ApplicationWindow):
         if schedule:
             self.request(lambda: self.transport("startup"), lambda r: self.refresh())
             GLib.timeout_add_seconds(2, self.refresh)
+
+    def backup_window(self, result):
+        d = Gtk.Dialog(title="Retained backups", transient_for=self, modal=True)
+        d.set_default_size(900, 440)
+        d.add_button("Close", Gtk.ResponseType.CLOSE)
+        d.add_button("Permanently purge…", Gtk.ResponseType.APPLY)
+        store = Gtk.ListStore(str, str, str, str, str, int)
+        from .files_view import visible
+        for item in result["backups"]:
+            name = self.rows.get(item["box"], {}).get("box", {}).get("name", item["box"])
+            store.append([visible(name), visible(item["path"]), item["kind"], item["created_utc"],
+                          item["operation"], item["index"]])
+        tree = Gtk.TreeView(model=store)
+        for i, title in enumerate(("Box", "Backup", "Kind", "Created UTC")):
+            column = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i)
+            column.set_resizable(True)
+            tree.append_column(column)
+        d.get_content_area().pack_start(label("Purging permanently removes the selected retained copy. Unresolved data is protected."), False, False, 8)
+        d.get_content_area().pack_start(scroll(tree), True, True, 0)
+        d.show_all()
+        response = d.run()
+        model, it = tree.get_selection().get_selected()
+        row = tuple(model[it]) if it is not None else None
+        d.destroy()
+        if response != Gtk.ResponseType.APPLY or row is None:
+            return
+        item = next((v for v in result["backups"] if v["operation"] == row[4] and v["index"] == row[5]), None)
+        if item and confirmation(self, "Permanently purge selected backup?",
+                                 "This cannot be undone. For a deleted box, the unlock secret is removed only when no other retained private archive needs it."):
+            self.submit("purge-backup", {"box": item["box"], "backup": item["operation"],
+                                         "index": item["index"], "confirmed": True})
 
     def diagnostic_preview(self, report):
         import json

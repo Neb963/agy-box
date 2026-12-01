@@ -16,7 +16,7 @@ ROOT = Path("/var/lib/agy-box")
 
 
 def parse(argv: list[str]) -> tuple[str, str | None]:
-    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile", "browse", "startup", "doctor"):
+    if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile", "browse", "startup", "doctor", "backups"):
         return argv[0], None
     if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover", "conversations", "history", "agy-version"):
         return argv[0], box_id(argv[1])
@@ -28,6 +28,9 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
     if command in ("submit", "distribute-github", "import-device"):
         from .startup import require_ready
         require_ready(state)
+    if command == "backups" and value is None:
+        from .backups import catalog
+        return catalog(state)
     if command == "doctor" and value is None:
         from .diagnostics import doctor
         return doctor(ROOT, state)

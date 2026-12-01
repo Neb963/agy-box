@@ -26,6 +26,9 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
     from . import credentials, lifecycle, network_lifecycle as network
     from .relay import catalog_status
     from .resolver import _mount_label
+    if command == "purge-backup":
+        from .backups import purge
+        return purge(data, state, p)
     if command in ("import", "export"):
         from .host_transfer import run
         return run(data, state, state.parent_operation, command, p, image(state))
@@ -96,6 +99,11 @@ def run(data: Path, state: State, operation: str) -> None:
                 started = time.monotonic()
                 try:
                     result = execute(data, state, command, parameters)
+                    if command in ("transfer", "import", "rename-file", "restore"):
+                        from .backups import retain_latest
+                        warnings = retain_latest(data, state, operation)
+                        if warnings:
+                            result["retention_warnings"] = warnings
                     if any(child["status"] not in sup.TERMINAL for child in sup.children(state, operation)):
                         raise ManagerError("RECOVERY_REQUIRED", "A child operation remains unresolved.")
                     emit("worker", "operation", "success", started=started)

@@ -32,6 +32,10 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
     command, p = raw["command"], raw["parameters"]
     if type(command) is not str or type(p) is not dict:
         raise ManagerError("INVALID_ARGUMENT", "Invalid worker request.")
+    if command == "purge-backup":
+        from .backups import validate
+        boxes, parameters = validate(p)
+        return command, boxes, parameters
     if command in ("import", "export"):
         from .host_transfer import validate
         boxes, parameters = validate(command, p)
@@ -148,7 +152,7 @@ def submit_guarded(data: Path, state: State, request: object) -> str:
     with lock_file(data / "locks" / ("launch-" + operation + ".lock")):
         with box_locks(data / "locks", boxes), admission_lock(data / "locks"), state.transaction():
             for value in boxes:
-                if command != "create":
+                if command not in ("create", "purge-backup"):
                     state.get_box(value)
             record_intent(state, command, boxes, {
                 "worker_request": {"version": 1, "command": command, "parameters": parameters}},
@@ -265,6 +269,9 @@ def recover(data: Path, state: State, operation: str) -> dict:
                                     _store_observation(state, state.get_box(value), Observation("Offline"))
                             with state.transaction():
                                 transition(state, child["id"], "rolled_back")
+                        elif child["kind"] == "purge-backup":
+                            from .backups import recover as recover_purge
+                            recover_purge(data, state, child["id"])
                         elif child["kind"] == "create":
                             from .lifecycle import recover_creation
                             recover_creation(data, state, child["id"])
@@ -281,7 +288,7 @@ def recover(data: Path, state: State, operation: str) -> dict:
                         else:
                             raise ManagerError("RECOVERY_REQUIRED", "Unresolved lifecycle creation or deletion; preserve resources.")
                     for value in boxes:
-                        if state.connection.execute("SELECT 1 FROM boxes WHERE id=?", (value,)).fetchone():
+                        if command != "purge-backup" and state.connection.execute("SELECT 1 FROM boxes WHERE id=?", (value,)).fetchone():
                             box = state.get_box(value)
                             if box.container and inspect_managed(box) not in STOPPED:
                                 _teardown(data, state, box)
@@ -289,7 +296,7 @@ def recover(data: Path, state: State, operation: str) -> dict:
                     # A durable deletion retirement may have completed during
                     # recovery. Do not report that removed registration as
                     # rolled back, and retain the child outcome evidence.
-                    retired = any(c["kind"] in ("delete", "rebuild") and c["status"] == "committed" for c in settled)
+                    retired = any(c["kind"] in ("delete", "rebuild", "purge-backup") and c["status"] == "committed" for c in settled)
                     published = any(c["status"] == "committed" and (
                         c["kind"] == "provision-github" or
                         "filesystem" in json.loads(c["payload_json"] or "{}")) for c in settled)

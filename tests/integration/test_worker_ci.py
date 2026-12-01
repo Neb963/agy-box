@@ -401,3 +401,50 @@ class WorkerIntegration(unittest.TestCase):
             self.assertEqual(handoff.read_bytes(), source.read_bytes())
             self.assertTrue(handoff.name.endswith(".md"))
         print("PASS: actual owner-UID import/export, inaccessible host canary and symlink rejection, safe Markdown handoff, absent-only publication")
+
+
+    def test_backup_retention_and_confirmed_purge(self):
+        from agybox.backups import catalog
+        from agybox.auth import secret_path
+        a, b = self.box("Backup source"), self.box("Backup destination")
+        start_isolated(DATA, a)
+        self.exec(a, "sh", "-c", "printf first > /workspace/value")
+        stop_container(a)
+        start_isolated(DATA, b)
+        self.exec(b, "sh", "-c", "printf original > /workspace/value")
+        stop_container(b)
+        policy = {"source": a.id, "destinations": [b.id], "replace": [b.id],
+                  "confirmed": True, "leave_stopped": True, "scope": "files", "paths": ["value"]}
+        first = self.submit("transfer", policy)
+        self.assertEqual(first["result"]["destinations"][0]["status"], "committed", first)
+        with State.open(DATA) as state:
+            older = next(x for x in catalog(state, b.id)["backups"] if x["path"] == "workspace/value")
+        start_isolated(DATA, a)
+        self.exec(a, "sh", "-c", "printf second > /workspace/value")
+        stop_container(a)
+        second = self.submit("transfer", policy)
+        self.assertEqual(second["result"]["destinations"][0]["status"], "committed", second)
+        with State.open(DATA) as state:
+            rows = [x for x in catalog(state, b.id)["backups"] if x["path"] == "workspace/value"]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertFalse((DATA / "backups" / older["operation"] / f"target-{older['index']:04d}").exists())
+        self.assertEqual((self.root(b) / "value").read_text(), "second")
+        retained = rows[0]
+        result = self.submit("purge-backup", {"box": b.id, "backup": retained["operation"],
+                                             "index": retained["index"], "confirmed": True})
+        self.assertEqual(result["status"], "committed", result)
+        self.assertTrue(secret_path(DATA, b.id).exists())
+        self.assertEqual((self.root(b) / "value").read_text(), "second")
+        deleted = self.submit("delete", {"box": b.id, "confirmed": True})
+        self.assertEqual(deleted["status"], "committed", deleted)
+        with State.open(DATA) as state:
+            archive = next(x for x in catalog(state, b.id)["backups"] if x["kind"] == "deletion")
+        self.assertTrue(secret_path(DATA, b.id).exists())
+        self.assertTrue((DATA / "backups" / archive["operation"] / "box").exists())
+        purged = self.submit("purge-backup", {"box": b.id, "backup": archive["operation"],
+                                            "index": -1, "confirmed": True})
+        self.assertEqual(purged["status"], "committed", purged)
+        self.assertFalse(secret_path(DATA, b.id).exists())
+        self.assertFalse((DATA / "backups" / archive["operation"] / "box").exists())
+        self.assertEqual((self.root(a) / "value").read_text(), "second")
+        print("PASS: default one prior workspace replacement, exact explicit purge, retained live secret, final deleted-box secret retirement")
