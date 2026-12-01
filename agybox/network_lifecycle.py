@@ -22,7 +22,7 @@ from .locking import admission_lock, box_locks
 from .model import Box, box_id, container_id, relay_hostname
 from .netns import (Namespace, apply_firewall, configure_tunnel, device_public_key,
                     firewall_digest, host_addresses, host_links, pin_namespace,
-                    recent_handshake, release_namespace, remove_tunnel, verify_tunnel)
+                    recent_handshake, release_namespace, remove_tunnel, verify_tunnel, verify_current_namespace)
 from .relay import Catalog, Observation, Relay, catalog_status, key32, observe_connection
 from .resolver import replace_resolver
 from .runtime import (_docker_output, inspect_managed, require_daemon_compatible,
@@ -249,10 +249,13 @@ def _start_locked(root: Path, state: State, box: Box, *, kind: str = "start",
         ensure_authentication(root, box)
         with pin_namespace(box, operation, lambda ns: _record_namespace(state, box, ns, relay, port)) as namespace:
             _phase(state, box, "pinned")
+            verify_current_namespace(box, namespace)
             hosts = host_addresses()
             digest = configure_tunnel(namespace, device, relay, port, mtu=box.mtu, hosts=hosts)
             _configured(state, box, digest, hosts)
+            verify_current_namespace(box, namespace)
             observation = _probe(box, namespace, relay)
+            verify_current_namespace(box, namespace)
             verify_tunnel(namespace, device, relay, port, mtu=box.mtu, digest=digest)
         if observation.status == "Verified":
             with state.transaction():
@@ -342,6 +345,7 @@ def _observe_locked(root: Path, state: State, box: Box) -> Observation:
         return Observation("Unknown")
     try:
         namespace = _ns(row)
+        verify_current_namespace(box, namespace)
         device = read_device(root)
         relay = Relay(row["relay"], "", "", True, row["endpoint"], None, row["peer_key"])
         if relay.hostname != box.relay:
@@ -353,6 +357,7 @@ def _observe_locked(root: Path, state: State, box: Box) -> Observation:
             digest = apply_firewall(namespace, device, hosts, fresh=False)
             _configured(state, box, digest, hosts)
         observation = _probe(box, namespace, relay)
+        verify_current_namespace(box, namespace)
         verify_tunnel(namespace, device, relay, row["port"], mtu=row["mtu"], digest=digest)
     except (ManagerError, OSError, ValueError, TypeError):
         # Identity or policy loss is not merely an unreachable HTTPS endpoint.

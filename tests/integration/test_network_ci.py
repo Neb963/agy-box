@@ -43,6 +43,15 @@ import http.server
 import socket
 import struct
 import threading
+import socketserver
+
+class FixtureHTTPServer(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # Avoid BaseHTTPServer's reverse DNS lookup in a deliberately
+        # disconnected namespace; the fixture has no upstream DNS.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = 'fixture.invalid'
+        self.server_port = self.server_address[1]
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -90,7 +99,7 @@ def tcp():
 
 threading.Thread(target=udp, daemon=True).start()
 threading.Thread(target=tcp, daemon=True).start()
-http.server.ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+FixtureHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
 """
 
 CLIENT_DNS = r"""
@@ -196,14 +205,14 @@ class NetworkIntegration(unittest.TestCase):
         server = subprocess.Popen([IP, "netns", "exec", self.peer, sys.executable, "-c", SERVER],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.processes.append(server)
-        for _ in range(30):
+        for _ in range(100):
             if server.poll() is not None:
                 self.fail("Synthetic service failed to start")
             if b":8080" in self.peer_run("/usr/bin/ss", "-ltn").stdout:
                 break
             time.sleep(0.1)
         else:
-            self.fail("Synthetic service was not ready")
+            self.fail("Synthetic service was not ready: " + self.peer_run("/usr/bin/ss", "-ltn").stdout.decode())
         return device, Relay("synthetic-wg-001", "Fixture", "Fixture", True, UNDERLAY, None, public)
 
     def capture(self, name, *prefix, interface):

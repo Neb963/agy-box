@@ -37,11 +37,10 @@ class ReservationTests(unittest.TestCase):
         barrier = threading.Barrier(2)
         results = []
         def reserve(box):
+            barrier.wait(timeout=5)
             for attempt in range(30):
                 try:
                     with State.open(self.root) as state, box_locks(self.root / "locks", [box.id]):
-                        if attempt == 0:
-                            barrier.wait(timeout=5)
                         reserve_start(self.root, state, box, DEVICE, PEER, total_memory=8*GIB)
                     results.append("success")
                     return

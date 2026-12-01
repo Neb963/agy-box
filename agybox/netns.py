@@ -132,6 +132,21 @@ def _process_identity(box: Box, pid: int) -> str:
     return starttime
 
 
+def verify_current_namespace(box: Box, namespace: Namespace) -> None:
+    namespace.verify()
+    if namespace.box != box.id or namespace.container != box.container or inspect_managed(box) != "running":
+        raise ManagerError("RUNTIME_CHANGED", "Recorded namespace does not belong to the running box generation.")
+    pid = _json_inspect(box, "{{json .State.Pid}}")
+    started = _process_identity(box, pid)
+    try:
+        current = Path(f"/proc/{pid}/ns/net").stat()
+    except OSError:
+        raise ManagerError("RUNTIME_CHANGED", "Container namespace disappeared.") from None
+    if ((current.st_dev, current.st_ino) != (namespace.device, namespace.inode)
+            or _json_inspect(box, "{{json .State.Pid}}") != pid or _process_identity(box, pid) != started):
+        raise ManagerError("RUNTIME_CHANGED", "Container has a different network namespace; reconcile.")
+
+
 def _netns_root() -> None:
     trusted_parent(NETNS_ROOT.parent)
     try:
