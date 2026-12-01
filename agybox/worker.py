@@ -37,6 +37,9 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
         if profile:
             credentials.provision_locked(data, state, box, profile, label=_mount_label(box) or None)
         return {"box": asdict(state.get_box(box.id))}
+    if command == "delete":
+        from .deletion import delete_box
+        return delete_box(data, state, p["box"], confirmed=p["confirmed"])
     if command == "start":
         return asdict(network.start_box(data, state, p["box"]))
     if command == "stop":

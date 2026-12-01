@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import signal
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -74,6 +75,97 @@ class RuntimeIntegration(unittest.TestCase):
 
     def assert_package(self, box):
         self.assertEqual(self.exec(box, "/usr/bin/agybox-ci-package").stdout.strip(), "package-canary")
+
+    def _deletion_fixture(self):
+        with State.open(self.root) as state:
+            a = self.provision(state, "Delete candidate", "se-sto-wg-001")
+            b = self.provision(state, "Unrelated", "se-sto-wg-002")
+        for box in (a, b):
+            start_isolated(self.root, box)
+            self.exec(box, "sh", "-c", "printf 'workspace canary' > /workspace/value")
+        self.exec(a, "sh", "-c", "printf 'private canary' > /home/agy/value; ln -s /usr/bin /home/agy/absolute-link")
+        stop_container(a)
+        return a, b
+
+    def _assert_deleted(self, a, b, operation, original, unlock):
+        from agybox.runtime import registered_presence
+        backup = self.root / "backups" / operation / "box"
+        self.assertEqual(backup.stat().st_ino, original)
+        self.assertEqual((backup / "home/value").read_text(), "private canary")
+        self.assertEqual(os.readlink(backup / "home/absolute-link"), "/usr/bin")
+        self.assertEqual((backup / "workspace/value").read_text(), "workspace canary")
+        self.assertEqual(read_unlock_secret(self.root, a.id), unlock)
+        self.assertFalse((self.root / "boxes" / a.id).exists())
+        self.assertEqual(registered_presence(a), "absent")
+        self.assertEqual(self.exec(b, "cat", "/workspace/value").stdout, "workspace canary")
+        with State.open(self.root) as state:
+            self.assertEqual(state.boxes(), [b])
+            self.assertEqual(state.pending_count(), 0)
+
+    def test_protected_delete(self):
+        from agybox.deletion import delete_box
+        a, b = self._deletion_fixture()
+        original = (self.root / "boxes" / a.id).stat().st_ino
+        unlock = read_unlock_secret(self.root, a.id)
+        with State.open(self.root) as state:
+            with self.assertRaises(ManagerError):
+                delete_box(self.root, state, a.id, confirmed=False)
+            with self.assertRaises(ManagerError):
+                delete_box(self.root, state, b.id, confirmed=True)
+            self.assertEqual(state.pending_count(), 0)
+            result = delete_box(self.root, state, a.id, confirmed=True)
+        self._assert_deleted(a, b, result["backup"], original, unlock)
+
+    def _kill_delete(self, step, *, committed):
+        from agybox.deletion import delete_box, recover_delete
+        a, b = self._deletion_fixture()
+        original = (self.root / "boxes" / a.id).stat().st_ino
+        unlock = read_unlock_secret(self.root, a.id)
+        pid = os.fork()
+        if pid == 0:
+            def boundary(name):
+                if name == step:
+                    os.kill(os.getpid(), signal.SIGKILL)
+            try:
+                with State.open(self.root) as state:
+                    delete_box(self.root, state, a.id, confirmed=True, boundary=boundary)
+            except BaseException:
+                os._exit(11)
+            os._exit(12)
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFSIGNALED(status), f"Deletion did not reach {step}: {status}")
+        self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
+        with State.open(self.root) as state, box_locks(self.root / "locks", [a.id]):
+            operation = state.connection.execute(
+                "SELECT id FROM operations WHERE kind='delete'").fetchone()[0]
+            expected = "committed" if committed else "rolled_back"
+            self.assertEqual(recover_delete(self.root, state, operation), expected)
+            self.assertEqual(recover_delete(self.root, state, operation), expected)
+        if committed:
+            self._assert_deleted(a, b, operation, original, unlock)
+        else:
+            path = self.root / "boxes" / a.id
+            self.assertEqual(path.stat().st_ino, original)
+            self.assertEqual((path / "home/value").read_text(), "private canary")
+            self.assertEqual(read_unlock_secret(self.root, a.id), unlock)
+            self.assertFalse((self.root / "backups" / operation / "box").exists())
+            self.assertIn(inspect_managed(a), ("created", "exited"))
+            self.assertEqual(inspect_managed(b), "running")
+            with State.open(self.root) as state:
+                self.assertEqual(state.get_box(a.id), a)
+                self.assertEqual(state.pending_count(), 0)
+
+    def test_delete_crash_during_probe(self):
+        self._kill_delete("delete-probe-in-boxes", committed=False)
+
+    def test_delete_crash_after_archive(self):
+        self._kill_delete("delete-archived", committed=False)
+
+    def test_delete_crash_before_runtime_removal(self):
+        self._kill_delete("delete-retiring", committed=True)
+
+    def test_delete_crash_after_runtime_removal(self):
+        self._kill_delete("delete-runtime-removed", committed=True)
 
     def test_real_lifecycle_and_isolation(self):
         total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")

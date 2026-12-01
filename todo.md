@@ -1,6 +1,6 @@
 # Current handoff
 
-Current phase: **P2b/P2c verification and P3a confined storage; P1b destructive transactions await P3-P5.** G1 resolved; P0a-P0d, P1a and P1c verified. Production code is not yet release-ready.
+Current phase: **P1b protected deletion/rebuild and P2-P5 worker integration verification.** G1 resolved; P0a-P0d, P1a and P1c verified. Production code is not yet release-ready.
 
 ## Completed and verified
 
@@ -66,3 +66,5 @@ Continue P1-P11 without stopping for the explicitly deferred live checks; preser
 
 - Owner repeat host evidence at `2026-12-01T11:23:57.386011+00:00` matches the approved Fedora baseline; recorded in `docs/host-baseline.md`. G1 remains resolved. Final data path, actual mount domain and enforcing SELinux checks remain unverified.
 - [ ] Worker integration rerun [46551569550](https://github.com/Neb963/agy-box/actions/runs/46551569550) at `c5cf4ab4cd04f2f281540c9245baea4a38b39afc`: static, authorization, storage and three P0 jobs passed; Fedora skipped. Runtime job 142316055259 passed image/lifecycle/keyring and synthetic tunnel tests but rejected the installed fixture's `releases` ancestor before launching the worker. `mkdir(parents=True, mode=0755)` does not set intermediate modes; reproduced mode 0775 under umask 0002 in a temporary local directory. Create and set explicit release-parent mode in the disposable fixture, assert the launcher rejects 0775, restore 0755 and check valid argument handling. Production guard unchanged. Next: inspect exact-commit runtime result and rerun Fedora VM lane with the pending xlib typelib dependency correction. No worker/transfer completion claim.
+
+- [ ] P1b protected box deletion: explicit confirmation, exact Docker inventory and label checks, journaled same-domain probe, opaque private directory archival, cancellation before mutation, pre-retirement rollback and post-retirement forward recovery. Original private inode, metadata and host-only unlock secret retained; no recursive deletion or backup purge. Supervisor and worker dispatch wired. Added real Docker tests for unrelated running box, rejected running/unconfirmed deletion, and SIGKILL at probe, archive, retirement decision and runtime removal. Await exact-commit CI before marking verified. Rebuild, creation-intent reconciliation and explicit backup restore/purge remain unfinished. Prior run [46636603004](https://github.com/Neb963/agy-box/actions/runs/46636603004) at 0c35296: static, authorization, storage and P0 lanes passed; runtime and Fedora still running at inspection. Do not mark pending lanes passed.

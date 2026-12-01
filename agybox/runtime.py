@@ -106,6 +106,35 @@ def inspect_managed(box: Box, *, operation_id: str | None = None) -> str:
     return status
 
 
+def _inventory(*filters: str) -> set[str]:
+    args = ["ps", "--all", "--quiet", "--no-trunc"]
+    for value in filters:
+        args += ["--filter", value]
+    try:
+        return {container_id(value) for value in _docker_output(args).decode("ascii").splitlines()}
+    except (UnicodeError, ManagerError) as error:
+        raise ManagerError("RUNTIME_UNCERTAIN", "Cannot verify exact Docker resource inventory.") from error
+
+
+def registered_presence(box: Box) -> str:
+    """Absence requires successful exact-ID and box-label inventory queries.
+
+    An inspect error, missing label on an existing ID, or additional
+    generation is never interpreted as an absent registered resource.
+    """
+    labelled = _inventory("label=" + BOX_LABEL + "=" + box.id)
+    if box.container is None:
+        if labelled:
+            raise ManagerError("RECOVERY_REQUIRED", "Unexpected container generation for unprovisioned box.")
+        return "absent"
+    exact = _inventory("id=" + container_id(box.container))
+    if not exact and not labelled:
+        return "absent"
+    if exact != {box.container} or labelled != exact:
+        raise ManagerError("RECOVERY_REQUIRED", "Docker resource inventory differs from the registered generation.")
+    return inspect_managed(box)
+
+
 def _json_inspect(box: Box, template: str):
     if box.container is None:
         raise ManagerError("BOX_UNPROVISIONED", "Box has no registered container.")
@@ -139,18 +168,21 @@ def _box_directories(root: Path, box: Box) -> tuple[Path, Path]:
         if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 1000 or info.st_gid != 1000
                 or ":" in str(path) or "\n" in str(path)):
             raise ManagerError("UNSAFE_PATH", "Box mount root has invalid type or ownership.")
-    # No nested host mount (including same-device bind mounts) may enter a
-    # manager-owned data tree. Decode Linux mountinfo's escaped path fields.
+    for path in result:
+        require_no_mounts(path)
+    return result
+
+
+def require_no_mounts(path: Path) -> None:
+    """Reject all host mounts at or below a manager-owned subtree."""
     for line in Path("/proc/self/mountinfo").read_text().splitlines():
         fields = line.split()
         if len(fields) < 6:
             raise ManagerError("UNSAFE_PATH", "Cannot validate mount topology.")
         mounted = Path(re.sub(r"\\([0-7]{3})",
                               lambda m: chr(int(m.group(1), 8)), fields[4]))
-        for path in result:
-            if mounted == path or path in mounted.parents:
-                raise ManagerError("UNSAFE_PATH", "Unexpected mount at or below box data root.")
-    return result
+        if mounted == path or path in mounted.parents:
+            raise ManagerError("UNSAFE_PATH", "Unexpected mount at or below managed data root.")
 
 
 def _fsync_dir(path: Path) -> None:
