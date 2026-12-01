@@ -23,6 +23,7 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
 fi
 python3 tests/probes/fedora_feasibility.py
 repo=$(pwd)
+source "$repo/tests/probes/fedora_guest_lifecycle.sh"
 version=$(git rev-parse HEAD)
 staged=$(realpath "${1:?Specify the exact tested candidate artifact directory}")
 (cd "$staged" && sha256sum -c "agy-box-$version.tar.gz.sha256")
@@ -84,7 +85,8 @@ launch_guest() {
 # If the runner rejects QEMU KVM initialization, try a real emulated
 # guest instead of changing host MAC/security or mislabeling a container.
 stat -c 'KVM uid=%u gid=%g mode=%a' /dev/kvm
-launch_guest -accel kvm -cpu host
+guest_accel=(-accel kvm -cpu host)
+launch_guest "${guest_accel[@]}"
 sleep 3
 if ! kill -0 "$pid" 2>/dev/null; then
   wait "$pid" || :
@@ -92,24 +94,25 @@ if ! kill -0 "$pid" 2>/dev/null; then
   tail -10 qemu.log
   grep -q 'failed to initialize kvm' qemu.log
   echo "KVM unavailable to QEMU; trying actual TCG guest"
-  launch_guest -accel tcg,thread=multi -cpu max
+  guest_accel=(-accel tcg,thread=multi -cpu max)
+  launch_guest "${guest_accel[@]}"
 fi
 ssh_guest() {
   ssh -q -T -i "$tmp/guest-key" -p 22222 -o BatchMode=yes \
     -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
     -o UserKnownHostsFile="$tmp/known-hosts" -o ConnectTimeout=4 \
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
     fedora@127.0.0.1 "$@"
 }
-ready=
-for attempt in $(seq 1 150); do
-  kill -0 "$pid" || { echo "Fedora VM exited before SSH became ready" >&2; tail -20 qemu.log; exit 1; }
-  if ssh_guest true; then ready=1; break; fi
-  sleep 2
-done
-test -n "$ready" || { echo "Fedora VM SSH readiness timed out" >&2; tail -10 qemu.log; exit 1; }
+wait_guest
 ssh_guest 'umask 077; cat > /tmp/agy-candidate.tar.gz' < "$candidate"
-ssh_guest 'cat > /tmp/agy-fedora-install.py' < "$repo/tests/integration/fedora_install_ci.py"
-ssh_guest 'cat > /tmp/pty_driver.py' < "$repo/tests/integration/pty_driver.py"
+copy_fixture() {
+  local name
+  for name in fedora_install_ci.py pty_driver.py fedora_gui_ci.py fedora_reboot_ci.py; do
+    ssh_guest "cat > /tmp/$name" < "$repo/tests/integration/$name"
+  done
+}
+copy_fixture
 ssh_guest 'sudo -n bash -s' <<'GUEST'
 set -euo pipefail
 . /etc/os-release
@@ -165,6 +168,15 @@ mkdir -m 0700 /var/lib/agy-box
 mount /dev/vdc /var/lib/agy-box
 chmod 0700 /var/lib/agy-box
 restorecon /var/lib/agy-box
+# Persist only this synthetic test disk's mount across the real guest reboot.
+fs_uuid=$(blkid -s UUID -o value /dev/vdc)
+[[ $fs_uuid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+if grep -Eq '[[:space:]]/var/lib/agy-box[[:space:]]' /etc/fstab; then
+  echo "Unexpected pre-existing fixture fstab entry" >&2
+  exit 1
+fi
+printf 'UUID=%s /var/lib/agy-box btrfs defaults 0 0\n' "$fs_uuid" >> /etc/fstab
+systemctl daemon-reload
 test "$(findmnt -n -o FSTYPE /var/lib/agy-box)" = btrfs
 test "$(getenforce)" = Enforcing
 # Extract as the synthetic owner, then run the actual trusted installer.
@@ -174,7 +186,32 @@ runuser -u fedora -- tar -xzf /tmp/agy-candidate.tar.gz -C /home/fedora/agy-ci/i
 rm -- /tmp/agy-candidate.tar.gz
 # The fixture imports installed release modules for inspection. Do not
 # generate __pycache__ inside the flat, immutable application package.
-python3 -B -u /tmp/agy-fedora-install.py
+python3 -B -u /tmp/fedora_install_ci.py
+python3 -B -u /tmp/fedora_reboot_ci.py prepare
 test "$(getenforce)" = Enforcing
-echo "PASS: disposable Fedora installer, enforcing SELinux and Btrfs; not owner KDE acceptance"
 GUEST
+reboot_guest
+# /tmp may have been cleaned during boot; copy the same tracked test files.
+copy_fixture
+ssh_guest 'sudo -n bash -s' <<'POSTBOOT'
+set -euo pipefail
+test "$(getenforce)" = Enforcing
+test "$(findmnt -n -o FSTYPE /var/lib/agy-box)" = btrfs
+# The installed daemon must become ready without an explicit service start.
+ready=
+for attempt in $(seq 1 90); do
+  if systemctl is-active --quiet docker.service &&
+     timeout 10 /usr/bin/docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}'; then
+    ready=1
+    break
+  fi
+  sleep 2
+done
+if [[ -z $ready ]]; then
+  systemctl show docker.service --property=LoadState,ActiveState,SubState,Result,ExecMainStatus
+  exit 1
+fi
+python3 -B -u /tmp/fedora_reboot_ci.py verify
+test "$(getenforce)" = Enforcing
+echo "PASS: disposable Fedora installer, enforcing SELinux/Btrfs, installed GTK/VTE and real reboot; not owner KDE acceptance"
+POSTBOOT
