@@ -2,9 +2,9 @@
 
 A personal Linux desktop manager for persistent isolated development boxes. Each box has a private filesystem, interactive terminal and explicit VPN relay; GitHub identity is provisioned once. Repository and selected conversation transfers are explicit, recoverable operations.
 
-**Status:** specification approved; only P0 compatibility probes are implemented. Production phases P1-P11 are pending and no installer or release is available. See [SPEC.md](SPEC.md) for behavior, [PLAN.md](PLAN.md) for phases, and [todo.md](todo.md) for exact progress and CI evidence.
+**Status:** implementation and release verification in progress. No production release is approved yet. See [SPEC.md](SPEC.md) for behavior, [PLAN.md](PLAN.md) for phases, and [todo.md](todo.md) for exact CI and acceptance evidence.
 
-The release will provide one installer command from a trusted versioned archive. Do not run unreviewed installation scripts or configure live credentials in GitHub Actions. No AGY account automation or usage monitoring is part of this project.
+A candidate archive contains the installer, versioned application code and pinned box image recipe. After the release gates pass, extract the verified private archive and run `sudo ./install.sh`. Rollback and uninstall use the same archive with `--rollback` or `--uninstall`; uninstall retains box data and containers. Do not run an unverified candidate on the owner host. Never configure live credentials in GitHub Actions. No AGY account automation or usage monitoring is part of this project.
 
 ## Development
 

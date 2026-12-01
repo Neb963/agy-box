@@ -22,6 +22,13 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
   acl_changed=1
 fi
 python3 tests/probes/fedora_feasibility.py
+repo=$(pwd)
+version=$(git rev-parse HEAD)
+python3 scripts/build_release.py "$version" "$tmp/candidate.tar.gz"
+# Second synthetic release uses identical behavior with a distinct release
+# identity and image label; it is never a published candidate.
+next_version=$(printf 'ci-upgrade-%s' "$version" | sha256sum | cut -c1-40)
+python3 scripts/build_release.py "$next_version" "$tmp/upgrade.tar.gz"
 cd "$tmp"
 chmod 0700 .
 image=Fedora-Cloud-Base-Generic-43-1.6.x86_64.qcow2
@@ -56,7 +63,7 @@ sha256sum "$image"
 # Only a verified image is opened by QEMU. Expand its virtual capacity
 # and attach a separate empty disk for actual Btrfs tests.
 qemu-img resize "$image" 12G
-truncate -s 1G btrfs.raw
+truncate -s 5G btrfs.raw
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/guest-key"
 {
   printf '#cloud-config\nusers:\n  - default\nssh_pwauth: false\nssh_authorized_keys:\n'
@@ -101,6 +108,9 @@ for attempt in $(seq 1 150); do
   sleep 2
 done
 test -n "$ready" || { echo "Fedora VM SSH readiness timed out" >&2; tail -10 qemu.log; exit 1; }
+ssh_guest 'cat > /tmp/agy-candidate.tar.gz' < candidate.tar.gz
+ssh_guest 'cat > /tmp/agy-upgrade.tar.gz' < upgrade.tar.gz
+ssh_guest 'cat > /tmp/agy-fedora-install.py' < "$repo/tests/integration/fedora_install_ci.py"
 ssh_guest 'sudo -n bash -s' <<'GUEST'
 set -euo pipefail
 . /etc/os-release
@@ -109,23 +119,11 @@ test "$(uname -m)" = x86_64
 test "$(getenforce)" = Enforcing
 echo "PASS: booted Fedora $VERSION_ID x86_64 with SELinux enforcing"
 python3 --version
-sudo -n dnf -y --setopt=install_weak_deps=False install \
-  moby-engine docker-cli iproute wireguard-tools nftables rsync sudo \
-  python3 python3-gobject gtk3 vte291 ca-certificates systemd container-selinux \
-  policycoreutils libselinux-utils btrfs-progs /usr/lib64/girepository-1.0/xlib-2.0.typelib
-rpm -qf /usr/lib64/girepository-1.0/xlib-2.0.typelib
-python3 - <<'PY'
-import gi
-gi.require_version("Gtk", "3.0")
-gi.require_version("Vte", "2.91")
-from gi.repository import Gtk, Vte
-print("PASS: native GTK 3 and VTE 2.91 imports")
-PY
-test "$(getenforce)" = Enforcing
-systemctl start docker
-docker info --format 'Docker security: {{json .SecurityOptions}}; cgroups: {{.CgroupVersion}}'
-# The third virtio disk (vdc) is the empty 1GiB Btrfs fixture.
-test "$(blockdev --getsize64 /dev/vdc)" = 1073741824
+# Only the storage test dependency is installed here. The actual release
+# installer must install its own missing Fedora/Docker dependencies.
+dnf -y --setopt=install_weak_deps=False install btrfs-progs
+# The third virtio disk (vdc) is the empty 5GiB Btrfs fixture.
+test "$(blockdev --getsize64 /dev/vdc)" = 5368709120
 test -z "$(lsblk -n -o FSTYPE /dev/vdc | tr -d '[:space:]')"
 mkfs.btrfs -q /dev/vdc
 mkdir /mnt/agybox-btrfs
@@ -160,7 +158,20 @@ else:
     raise AssertionError("unexpected cross-subvolume rename")
 print("PASS: Btrfs cross-subvolume rename rejected with EXDEV")
 PY
+btrfs subvolume delete /mnt/agybox-btrfs/other
+rm -r /mnt/agybox-btrfs/a /mnt/agybox-btrfs/b
 umount /mnt/agybox-btrfs
+mkdir -m 0700 /var/lib/agy-box
+mount /dev/vdc /var/lib/agy-box
+chmod 0700 /var/lib/agy-box
+restorecon /var/lib/agy-box
+test "$(findmnt -n -o FSTYPE /var/lib/agy-box)" = btrfs
 test "$(getenforce)" = Enforcing
-echo "PASS: disposable Fedora package and storage feasibility; not owner KDE acceptance"
+# Extract as the synthetic owner, then run the actual trusted installer.
+runuser -u fedora -- mkdir -m 0700 /home/fedora/agy-ci
+runuser -u fedora -- tar -xzf /tmp/agy-candidate.tar.gz -C /home/fedora/agy-ci
+runuser -u fedora -- tar -xzf /tmp/agy-upgrade.tar.gz -C /home/fedora/agy-ci
+python3 -u /tmp/agy-fedora-install.py
+test "$(getenforce)" = Enforcing
+echo "PASS: disposable Fedora installer, enforcing SELinux and Btrfs; not owner KDE acceptance"
 GUEST

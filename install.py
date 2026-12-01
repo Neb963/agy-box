@@ -139,8 +139,10 @@ def platform_preflight():
             "SELinux must remain enforcing.")
     require(Path("/run/systemd/system").is_dir() and Path("/sys/fs/cgroup/cgroup.controllers").is_file(),
             "Require systemd and cgroups v2.")
-    for p in (Path("/opt"), Path("/var/lib"), RULE.parent, DESKTOP.parent):
+    for p in (Path("/opt"), Path("/var/lib"), RULE.parent, DESKTOP.parent.parent):
         ancestors(p)
+    if DESKTOP.parent.exists() or DESKTOP.parent.is_symlink():
+        ancestors(DESKTOP.parent)
     for p in (Path("/var/lib"), Path("/opt")):
         disk = shutil.disk_usage(p)
         require(disk.free >= max(2 * 1024**3, disk.total // 20), "Insufficient free space for installation.")
@@ -174,7 +176,11 @@ def dependencies():
         for package in ("moby-engine", "docker-ce", "docker-ce-cli", "docker-cli"):
             require(command(["/usr/bin/rpm", "-q", package], check=False).returncode != 0,
                     "An incomplete Docker installation exists. Repair it before setup.")
-    packages = PACKAGES if docker_exists else (*PACKAGES, "moby-engine", "docker-cli")
+    packages = PACKAGES if docker_exists else (*PACKAGES, "moby-engine", "docker-cli", "docker-buildx")
+    if docker_exists and command(["/usr/bin/docker", "buildx", "version"], check=False).returncode:
+        require(command(["/usr/bin/rpm", "-q", "docker-cli"], check=False).returncode == 0,
+                "Existing non-Fedora Docker has no Buildx plugin. Install its compatible vendor plugin; the engine will not be replaced.")
+        packages = (*packages, "docker-buildx")
     missing = [p for p in packages if command(["/usr/bin/rpm", "-q", p], check=False).returncode]
     if missing:
         print("Installing declared missing Fedora packages.", flush=True)
@@ -183,6 +189,9 @@ def dependencies():
     if not docker_exists:
         command(["/usr/bin/systemctl", "enable", "--now", "docker.service"], timeout=120)
     daemon()
+    command(["/usr/bin/docker", "buildx", "version"])
+    DESKTOP.parent.mkdir(mode=0o755, exist_ok=True)
+    ancestors(DESKTOP.parent)
     command(["/usr/bin/python3", "-I", "-c",
              "import gi; gi.require_version('Gtk','3.0'); gi.require_version('Vte','2.91'); from gi.repository import Gtk,Vte"])
     for executable in ("/usr/bin/docker", "/usr/sbin/ip", "/usr/bin/wg", "/usr/sbin/nft",
@@ -334,7 +343,7 @@ def build_image(stage, version):
     # deadline; there is no fixed duration limit for a progressing build.
     print("Building the pinned Ubuntu box image.", flush=True)
     proc = subprocess.Popen(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
-                             "build", "--progress=plain", "--iidfile", str(iid),
+                             "buildx", "build", "--builder", "default", "--load", "--progress=plain", "--iidfile", str(iid),
                              "--tag", "agy-box:" + version, str(stage)],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             env=ENV, cwd="/", close_fds=True)
@@ -346,9 +355,14 @@ def build_image(stage, version):
                 if not os.read(proc.stdout.fileno(), 65536):
                     break
         require(proc.wait(timeout=30) == 0, "Docker image build failed; previous release retained.")
-        image = iid.read_text().strip()
-        require(re.fullmatch(r"sha256:[0-9a-f]{64}", image), "Invalid built image ID.")
+        built = iid.read_text().strip()
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", built), "Invalid build result digest.")
         iid.unlink()
+        # Buildx may return an exported manifest digest rather than the
+        # local Docker image configuration ID. Register only the latter.
+        image = command(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
+                         "image", "inspect", "--format", "{{.Id}}", "agy-box:" + version]).stdout.decode("ascii").strip()
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", image), "Invalid built image ID.")
         atomic(stage / "image.id", (image + "\n").encode("ascii"), 0o644)
     finally:
         if proc.poll() is None:
