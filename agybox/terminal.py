@@ -32,8 +32,13 @@ def parameters(args: list[str]) -> tuple[str, str, str, str]:
     return value, session, workspace, mode
 
 
-def attach(root: Path, state: State, args: list[str]) -> int:
+def attach(root: Path, state: State, args: list[str], *, native: str | None = None) -> int:
     value, session, workspace, mode = parameters(args)
+    if native is not None:
+        from .browser import conversation_id
+        session = "agy-" + conversation_id(native)
+        if mode != "normal":
+            raise ManagerError("INVALID_ARGUMENT", "Native Resume requires a verified normal session.")
     if not os.isatty(0) or not os.isatty(1):
         raise ManagerError("TERMINAL_REQUIRED", "Attach through a real PTY.")
     require_daemon_compatible()

@@ -116,6 +116,14 @@ def _box_view(state: State, box) -> dict:
 
 def main(argv: list[str]) -> int:
     try:
+        if argv and argv[0] == "resume":
+            from .terminal import attach
+            from .browser import conversation_id
+            if len(argv) != 4:
+                raise ManagerError("INVALID_ARGUMENT", "Resume requires box, conversation ID and workspace.")
+            trusted_parent(ROOT.parent)
+            with State.open(ROOT) as state:
+                return attach(ROOT, state, [argv[1], "agy", argv[3], "normal"], native=conversation_id(argv[2]))
         if argv and argv[0] == "terminal":
             from .terminal import parameters, attach
             parameters(argv[1:])

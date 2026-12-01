@@ -268,3 +268,75 @@ class WorkerIntegration(unittest.TestCase):
                                         "--property=ActiveState", check=False).stdout.strip(), "ActiveState=failed")
         stop_container(unrelated)
         print("PASS: real active worker refusal, SIGKILL cgroup, operation parser removal and startup reconciliation")
+
+
+    def test_workspace_browser_mutation_restore(self):
+        from agybox.browser import files
+        from agybox.fileops import history
+        box = self.box("Files")
+        start_isolated(DATA, box)
+        self.exec(box, "sh", "-c", "mkdir -p /workspace/dir; printf synthetic > /workspace/dir/.hidden; ln -s /etc /workspace/escape")
+        with State.open(DATA) as state:
+            listing = files(DATA, state, box.id, "dir")
+            self.assertEqual([e["name"] for e in listing["entries"]], [".hidden"])
+        stop_container(box)
+        with State.open(DATA) as state:
+            self.assertEqual(files(DATA, state, box.id, "dir")["entries"][0]["name"], ".hidden")
+        policy = {"box": box.id, "confirmed": True, "leave_stopped": True}
+        result = self.submit("rename-file", dict(policy, source="dir/.hidden", target="dir/renamed"))
+        self.assertEqual(result["status"], "committed", result)
+        self.assertFalse((self.root(box) / "dir/.hidden").exists())
+        self.assertEqual((self.root(box) / "dir/renamed").read_text(), "synthetic")
+        result = self.submit("delete-files", dict(policy, paths=["dir/renamed"]))
+        self.assertEqual(result["status"], "committed", result)
+        self.assertFalse((self.root(box) / "dir/renamed").exists())
+        with State.open(DATA) as state:
+            entry = next(x for x in history(DATA, state, box.id)["backups"] if x["path"] == "dir/renamed")
+        result = self.submit("restore", dict(policy, backup=entry["operation"], index=entry["index"], replace=False))
+        self.assertEqual(result["status"], "committed", result)
+        self.assertEqual((self.root(box) / "dir/renamed").read_text(), "synthetic")
+        print("PASS: confined live/offline browsing and journaled rename/delete/restore")
+
+
+    def test_conversation_scopes_and_stale_sidecars(self):
+        import sqlite3
+        from agybox.browser import conversations
+        a, b = self.box("Context source"), self.box("Context destination")
+        identifier = new_id()
+        other = new_id()
+        base = ".gemini/antigravity-cli"
+        start_isolated(DATA, a)
+        self.exec(a, "sh", "-c",
+                  f"mkdir -p ~/{base}/brain/{identifier}/.system_generated/logs ~/{base}/conversations; "
+                  f"printf '%s\\n' '{{\"role\":\"user\",\"content\":\"synthetic context\"}}' > ~/{base}/brain/{identifier}/.system_generated/logs/transcript_full.jsonl; "
+                  f"printf 'artifact\\n' > ~/{base}/brain/{identifier}/artifact.md; "
+                  f"mkdir -p ~/{base}/brain/{other}; printf unrelated > ~/{base}/brain/{other}/other.md")
+        self.exec(a, "python3", "-c",
+                  f"import sqlite3,pathlib; p=pathlib.Path.home()/'{base}/conversations/{identifier}.db'; "
+                  "c=sqlite3.connect(p); c.execute('create table sample(v)'); c.execute('insert into sample values (42)'); c.commit(); c.close()")
+        stop_container(a)
+        start_isolated(DATA, b)
+        self.exec(b, "sh", "-c", f"mkdir -p ~/{base}/conversations ~/.config/gh; printf canary > ~/.config/gh/hosts.yml; printf stale > ~/{base}/conversations/{identifier}.db-wal")
+        stop_container(b)
+        with State.open(DATA) as state:
+            found = conversations(DATA, state, a.id)["conversations"]
+            self.assertTrue(next(x for x in found if x["id"] == identifier)["native"])
+        policy = {"source": a.id, "paths": [identifier], "destinations": [b.id],
+                  "replace": [b.id], "confirmed": True, "leave_stopped": True}
+        result = self.submit("transfer", dict(policy, scope="markdown"))
+        self.assertEqual(result["result"]["destinations"][0]["status"], "committed", result)
+        home = DATA / "boxes" / b.id / "home"
+        md = home / ".agy-box/handoffs" / (identifier + ".md")
+        self.assertIn("synthetic context", md.read_text())
+        self.assertIn("Partial", md.read_text())
+        self.assertFalse((home / base / "conversations" / (identifier + ".db")).exists())
+        result = self.submit("transfer", dict(policy, scope="native"))
+        self.assertEqual(result["result"]["destinations"][0]["status"], "committed", result)
+        db = home / base / "conversations" / (identifier + ".db")
+        with sqlite3.connect(db) as conn:
+            self.assertEqual(conn.execute("select v from sample").fetchone(), (42,))
+        self.assertFalse(Path(str(db) + "-wal").exists())
+        self.assertEqual((home / ".config/gh/hosts.yml").read_text(), "canary")
+        self.assertFalse((home / base / "brain" / other).exists())
+        self.assertTrue(md.is_file())
+        print("PASS: independent Markdown/native scopes, database integrity, sidecar removal and credential canary")

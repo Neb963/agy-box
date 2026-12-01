@@ -25,14 +25,15 @@ from .transaction import (Selection, allocate_paths, commit, prepare, recover,
 from . import sandbox
 from . import supervisor as sup
 
-MODES = {"files": "git-files", "repository": "git-repository", "workspace": "git-workspace"}
+MODES = {"files": "git-files", "repository": "git-repository", "workspace": "git-workspace",
+         "markdown": "markdown", "native": "native"}
 
 
 def validate(p: dict) -> tuple[list[str], dict]:
     if type(p) is not dict:
         raise ManagerError("INVALID_ARGUMENT", "Invalid transfer request.")
     common = {"destinations", "replace", "confirmed", "leave_stopped"}
-    initial = set(p) == common | {"source", "scope", "paths"}
+    initial = set(p) in (common | {"source", "scope", "paths"}, common | {"source", "scope", "paths", "limit"})
     retry = set(p) == common | {"snapshot"}
     if not (initial or retry):
         raise ManagerError("INVALID_ARGUMENT", "Invalid transfer parameters.")
@@ -54,7 +55,14 @@ def validate(p: dict) -> tuple[list[str], dict]:
     mode = p["scope"]
     if type(mode) is not str or mode not in MODES or type(p["paths"]) is not list or len(p["paths"]) > 128:
         raise ManagerError("INVALID_SELECTION", "Invalid transfer scope.")
-    if mode == "workspace":
+    if mode in ("markdown", "native"):
+        from .context import validate_ids, MAX_LIMIT
+        paths = validate_ids(p["paths"])
+        if "limit" in p and (type(p["limit"]) is not int or not 1 <= p["limit"] <= MAX_LIMIT):
+            raise ManagerError("INPUT_LIMIT", "Invalid explicit conversation input limit.")
+    elif "limit" in p:
+        raise ManagerError("INVALID_ARGUMENT", "Input limit is only a conversation option.")
+    elif mode == "workspace":
         if p["paths"] != []:
             raise ManagerError("INVALID_SELECTION", "Workspace copy selects the complete workspace.")
         paths = []
@@ -128,6 +136,9 @@ def _restore_running(data: Path, state: State, running: list[str]) -> list[dict]
 
 
 def _snapshot(data: Path, state: State, operation: str, p: dict, image: str) -> dict:
+    if p["scope"] in ("markdown", "native"):
+        from .context import snapshot
+        return snapshot(data, state, operation, p, image)
     source = state.get_box(p["source"])
     require_stopped(source)
     paths = _paths(p)
@@ -185,9 +196,15 @@ def _retained(data: Path, state: State, snapshot: str, destinations: list[str]) 
     with private_root(_work(data, snapshot)) as source:
         for index, entry in enumerate(manifest["targets"]):
             parts = check_parts(tuple(entry["path"]))
-            if parts[0] != "workspace":
-                raise ManagerError("JOURNAL_INVALID", "Retained snapshot has invalid workspace scope.")
-            verify_stage(source, ("input", _slot(index)), entry["fingerprint"])
+            if manifest["scope"] in ("markdown", "native"):
+                from .context import validate_entry
+                validate_entry(manifest["scope"], entry)
+                if entry["fingerprint"] is not None:
+                    verify_stage(source, ("ready", _slot(index)), entry["fingerprint"])
+            else:
+                if parts[0] != "workspace":
+                    raise ManagerError("JOURNAL_INVALID", "Retained snapshot has invalid workspace scope.")
+                verify_stage(source, ("input", _slot(index)), entry["fingerprint"])
     return manifest
 
 
@@ -207,10 +224,18 @@ def _one(data: Path, state: State, operation: str, snapshot: str, manifest: dict
             label = _mount_label(destination) or None
             selections = []
             for index, entry in enumerate(manifest["targets"]):
-                copy_stage(source, ("input", _slot(index)), roots[1], (_slot(index),),
-                           expected=entry["fingerprint"], label=label,
-                           cancel=lambda: sup.cancelled(state, operation))
-                selections.append(Selection(check_parts(tuple(entry["path"])), entry["fingerprint"], replacement))
+                path = check_parts(tuple(entry["path"]))
+                context = manifest["scope"] in ("markdown", "native")
+                if context:
+                    from .context import validate_entry
+                    validate_entry(manifest["scope"], entry)
+                if entry["fingerprint"] is not None:
+                    copy_stage(source, ("ready" if context else "input", _slot(index)), roots[1], (_slot(index),),
+                               expected=entry["fingerprint"], label=label,
+                               cancel=lambda: sup.cancelled(state, operation))
+                elif not context:
+                    raise ManagerError("JOURNAL_INVALID", "Unexpected removal-only workspace target.")
+                selections.append(Selection(path, entry["fingerprint"], replacement))
             prepare(state, child, destination, snapshot, roots, selections,
                     label=label, was_running=prior_running)
             result = commit(state, child, roots)
@@ -266,4 +291,5 @@ def run(data: Path, state: State, operation: str, p: dict, image: str) -> dict:
         _persist(state, operation, destinations=results)
     restored = [] if p["leave_stopped"] else _restore_running(data, state, running)
     _persist(state, operation, restart=restored)
-    return {"snapshot": snapshot, "destinations": results, "restart": restored}
+    return {"snapshot": snapshot, "destinations": results, "restart": restored,
+            "conversations": manifest.get("conversations", []) if "manifest" in locals() else []}
