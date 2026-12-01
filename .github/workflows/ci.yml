@@ -168,3 +168,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils acl
       - name: Verify and boot actual Fedora 43 cloud image
         run: bash tests/probes/fedora_vm.sh
+
+  candidate-archive:
+    needs: [static, p1-authorization, p1-runtime, p3-storage, p0-runner, p0-public-api, p0-compatibility, fedora-feasibility]
+    if: github.event_name != 'pull_request' && success()
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release.yml

@@ -463,6 +463,41 @@ def installed_status(entry):
     require(okay, "Post-activation owner status probe failed. Preserve data; run sudo ./install.sh --rollback from the trusted archive after closing agy-box.")
 
 
+def prune_releases(expected):
+    """Keep active and one previous release. Unknown/tampered trees are retained."""
+    try:
+        with exclusive():
+            check_idle()
+            if active_target("active") != expected:
+                return
+            keep = {expected, active_target("previous")}
+            releases = BASE / "releases"
+            trusted(releases, directory=True, mode=0o755)
+            for child in releases.iterdir():
+                if "releases/" + child.name in keep:
+                    continue
+                if not VERSION.fullmatch(child.name) or child.is_symlink() or not child.is_dir():
+                    continue
+                try:
+                    require(validate_release(child, image=False) == child.name, "Unexpected release version.")
+                    # No unknown objects, symlinks or mounts in a retired tree.
+                    _, files, _ = manifest(child)
+                    allowed = {child / name for name in files} | {child / "release.json", child / "image.id"}
+                    actual = set(child.rglob("*"))
+                    require(not any(x.is_symlink() or (not x.is_dir() and x not in allowed)
+                                    or x.is_mount() for x in actual), "Unrecognized release content.")
+                    for item in actual:
+                        trusted(item, directory=item.is_dir())
+                    require(not child.is_mount() and shutil.rmtree.avoids_symlink_attacks, "Cannot safely retire release.")
+                    shutil.rmtree(child)
+                    sync_dir(releases)
+                except (InstallError, OSError, ValueError):
+                    print("Retained an older release with unverified contents.", file=sys.stderr)
+    except (InstallError, OSError):
+        # A newly started GUI/worker is allowed to proceed; no cleanup race.
+        print("Older release cleanup deferred until a later idle upgrade.", file=sys.stderr)
+
+
 def install(entry):
     platform_preflight()
     version, files, raw = manifest(SOURCE)
@@ -493,6 +528,7 @@ def install(entry):
                     shutil.rmtree(stage)
         activation("releases/" + version, entry, old)
     installed_status(entry)
+    prune_releases("releases/" + version)
     print("Installed " + version + ". Open agy-box from the application menu.")
 
 
@@ -505,6 +541,7 @@ def rollback(entry):
         require(target is not None and target != old, "No previous installed release available.")
         activation(target, entry, old)
     installed_status(entry)
+    prune_releases(target)
     print("Previous release activated; box data retained.")
 
 

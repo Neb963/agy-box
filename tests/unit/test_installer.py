@@ -50,3 +50,13 @@ class ReleaseTests(unittest.TestCase):
             with patch.object(Path, "lstat", return_value=info(mode)):
                 with self.assertRaises(installer.InstallError):
                     installer.trusted(path, directory=True, system_ancestor=True)
+
+    def test_lifetime_refusal_does_not_prune(self):
+        from contextlib import contextmanager
+        @contextmanager
+        def busy():
+            raise installer.InstallError("busy")
+            yield
+        with patch.object(installer, "exclusive", busy), patch.object(installer.shutil, "rmtree") as delete:
+            installer.prune_releases("releases/" + "a"*40)
+            delete.assert_not_called()
