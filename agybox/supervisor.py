@@ -32,6 +32,10 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
     command, p = raw["command"], raw["parameters"]
     if type(command) is not str or type(p) is not dict:
         raise ManagerError("INVALID_ARGUMENT", "Invalid worker request.")
+    if command in ("import", "export"):
+        from .host_transfer import validate
+        boxes, parameters = validate(command, p)
+        return command, boxes, parameters
     if command in ("rename-file", "delete-files", "restore"):
         from .fileops import validate
         boxes, parameters = validate(command, p)
@@ -215,7 +219,7 @@ def recover(data: Path, state: State, operation: str) -> dict:
     from .sandbox import cleanup
     from .transaction import recover as recover_files, transaction_roots
     with lock_file(data / "locks" / ("launch-" + box_id(operation) + ".lock")):
-        row, _, _, boxes, _ = _row(state, operation)
+        row, payload, command, boxes, parameters = _row(state, operation)
         if not quiescent(operation):
             raise ManagerError("BOX_BUSY", "Worker or its cgroup has not terminated.")
         with box_locks(data / "locks", boxes):
@@ -266,7 +270,7 @@ def recover(data: Path, state: State, operation: str) -> dict:
                         elif child["kind"] == "rebuild":
                             from .rebuild import recover_rebuild
                             recover_rebuild(data, state, child["id"])
-                        elif child["kind"] in ("transfer", "provision-github", "rename-file", "delete-files", "restore"):
+                        elif child["kind"] in ("transfer", "provision-github", "rename-file", "delete-files", "restore", "import"):
                             # No filesystem publication before prepare.
                             with state.transaction():
                                 transition(state, child["id"], "rolled_back")
@@ -285,6 +289,9 @@ def recover(data: Path, state: State, operation: str) -> dict:
                     published = any(c["status"] == "committed" and (
                         c["kind"] == "provision-github" or
                         "filesystem" in json.loads(c["payload_json"] or "{}")) for c in settled)
+                    if command == "export":
+                        from .host_transfer import recover_export
+                        published = recover_export(data, state, operation, payload, parameters)
                     created = any(c["kind"] == "create" and c["status"] == "committed" for c in settled)
                     result = {"recovered": True, "children": [{"id": c["id"], "kind": c["kind"],
                                                                "status": c["status"]} for c in settled]}

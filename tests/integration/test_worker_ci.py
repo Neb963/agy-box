@@ -59,6 +59,10 @@ class WorkerIntegration(unittest.TestCase):
             shutil.copyfile(path, package / path.name)
             (package / path.name).chmod(0o644)
         (BASE / "active").symlink_to("releases/ci")
+        import pwd
+        owner = pwd.getpwnam("runner")
+        (BASE / "owner.uid").write_text(str(owner.pw_uid) + "\n")
+        (BASE / "owner.uid").chmod(0o644)
         (BASE / "upgrade.lock").touch(mode=0o644)
         (BASE / "upgrade.lock").chmod(0o644)
         shutil.copyfile(REPO / "bin/agy-box-worker", BASE / "agy-box-worker")
@@ -340,3 +344,47 @@ class WorkerIntegration(unittest.TestCase):
         self.assertFalse((home / base / "brain" / other).exists())
         self.assertTrue(md.is_file())
         print("PASS: independent Markdown/native scopes, database integrity, sidecar removal and credential canary")
+
+
+    def test_host_io_owner_permission_and_publication(self):
+        import pwd
+        import tempfile
+        box = self.box("Host IO")
+        owner = pwd.getpwnam("runner")
+        with tempfile.TemporaryDirectory(prefix="agy-box-owner-ci-") as root:
+            root = Path(root)
+            os.chown(root, owner.pw_uid, owner.pw_gid)
+            source = root / "source.md"
+            source.write_text("synthetic Markdown\n")
+            os.chown(source, owner.pw_uid, owner.pw_gid)
+            source.chmod(0o600)
+            forbidden = root / "forbidden"
+            forbidden.write_text("root-only canary")
+            forbidden.chmod(0o600)
+            policy = {"box": box.id, "confirmed": True, "leave_stopped": True}
+            def import_file(path, name):
+                return self.submit("import", dict(policy, scope="files", host=str(path), target=name, replace=False))
+            denied = import_file(forbidden, "must-not-exist")
+            self.assertEqual(denied["status"], "failed", denied)
+            self.assertFalse((self.root(box) / "must-not-exist").exists())
+            (root / "escape").symlink_to(forbidden)
+            self.assertEqual(import_file(root / "escape", "escape")["status"], "failed")
+            imported = import_file(source, "nested/readme.md")
+            self.assertEqual(imported["status"], "committed", imported)
+            self.assertEqual((self.root(box) / "nested/readme.md").read_bytes(), source.read_bytes())
+            output = root / "exported"
+            export = dict(policy, scope="files", host=str(output), paths=["nested/readme.md"])
+            result = self.submit("export", export)
+            self.assertEqual(result["status"], "committed", result)
+            path = output / "nested/readme.md"
+            self.assertEqual(path.read_bytes(), source.read_bytes())
+            self.assertEqual((path.stat().st_uid, path.stat().st_gid), (owner.pw_uid, owner.pw_gid))
+            conflict = self.submit("export", export)
+            self.assertEqual(conflict["status"], "failed", conflict)
+            self.assertEqual(path.read_text(), "synthetic Markdown\n")
+            md = self.submit("import", dict(policy, scope="markdown", host=str(source), target="", replace=False))
+            self.assertEqual(md["status"], "committed", md)
+            handoff = DATA / "boxes" / box.id / md["result"]["path"]
+            self.assertEqual(handoff.read_bytes(), source.read_bytes())
+            self.assertTrue(handoff.name.endswith(".md"))
+        print("PASS: actual owner-UID import/export, inaccessible host canary and symlink rejection, safe Markdown handoff, absent-only publication")
