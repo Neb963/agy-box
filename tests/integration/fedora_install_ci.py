@@ -237,6 +237,28 @@ def state_data():
         return conn.execute("SELECT id,container,name,relay FROM boxes ORDER BY id").fetchall()
 
 
+def wait_tmux(terminal, tmux, arguments, expected, *, description, timeout):
+    # Emulated Fedora must perform the real sudo/helper security checks
+    # before attaching. Drain PTY output and bound both the individual
+    # Docker observation and the overall wait; do not hammer the daemon.
+    last = "not attempted"
+
+    def probe(remaining):
+        nonlocal last
+        try:
+            result = docker(*tmux, *arguments, check=False, timeout=min(10, remaining))
+        except subprocess.TimeoutExpired:
+            last = "probe timeout"
+            return False
+        last = f"probe exit={result.returncode}" if result.returncode else "unexpected response"
+        return result.returncode == 0 and result.stdout.strip() in expected
+
+    try:
+        terminal.wait_until(probe, description=description, timeout=timeout)
+    except AssertionError as error:
+        raise AssertionError(f"{error}; last tmux probe: {last}") from None
+
+
 def production_terminal(box):
     from pty_driver import Terminal
     argv = ["/usr/sbin/runuser", "-u", OWNER, "--", "/usr/bin/sudo", "-n",
@@ -245,27 +267,16 @@ def production_terminal(box):
             "-S", "/run/agy-box/tmux.sock"]
     terminal = Terminal(argv)
     def wait_ready():
-        deadline = time.monotonic() + 25
-        while time.monotonic() < deadline:
-            result = docker(*tmux, "list-clients", "-F", "#{client_key_table}", check=False)
-            if result.returncode == 0 and result.stdout.strip() == "root":
-                return
-            time.sleep(.2)
-        raise AssertionError("Production tmux client did not attach")
+        wait_tmux(terminal, tmux, ("list-clients", "-F", "#{client_key_table}"), {"root"},
+                  description="production tmux attachment", timeout=120)
     try:
         wait_ready()
         # Split expected output markers so an echoed command is not evidence.
         terminal.send("export AGYBOX_PTY_TEST=persisted; printf '[%s:%s]\\n' marker 'snowman=☃'\n".encode("utf-8"))
         terminal.expect("[marker:snowman=☃]".encode("utf-8"))
         terminal.resize(37, 111)
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            size = docker(*tmux, "display-message", "-p", "-t", "shell", "#{window_height} #{window_width}").stdout.strip()
-            if size in ("36 111", "37 111"):
-                break
-            time.sleep(.2)
-        else:
-            raise AssertionError("Resize did not reach tmux")
+        wait_tmux(terminal, tmux, ("display-message", "-p", "-t", "shell", "#{window_height} #{window_width}"),
+                  {"36 111", "37 111"}, description="production tmux resize", timeout=60)
         terminal.send(b"printf '[%s]\\n' sleeping; sleep 120; printf '[%s]\\n' unwanted\n")
         terminal.expect(b"[sleeping]")
         terminal.send(b"\x03")
@@ -276,13 +287,8 @@ def production_terminal(box):
         assert docker(*tmux, "show-options", "-gv", "allow-passthrough").stdout.strip() == "off"
         time.sleep(.1)
         terminal.send(b"\x02")
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            if docker(*tmux, "list-clients", "-F", "#{client_key_table}").stdout.strip() == "prefix":
-                break
-            time.sleep(.1)
-        else:
-            raise AssertionError("Production tmux prefix not recognized")
+        wait_tmux(terminal, tmux, ("list-clients", "-F", "#{client_key_table}"), {"prefix"},
+                  description="production tmux prefix", timeout=60)
         terminal.send(b"d")
         terminal.finish()
     except Exception:
@@ -298,6 +304,9 @@ def production_terminal(box):
         terminal.expect(b"[persisted]")
         terminal.send(b"exit\n")
         terminal.finish()
+    except Exception:
+        print("Synthetic production reattachment tail:", repr(terminal.buffer[-1024:]), flush=True)
+        raise
     finally:
         terminal.close()
     print("PASS: installed owner sudo/helper/Docker/tmux PTY, Unicode, resize, Ctrl-C, detach and shell state persistence", flush=True)
