@@ -217,9 +217,9 @@ def recover(data: Path, state: State, operation: str) -> dict:
         with box_locks(data / "locks", boxes):
             records = children(state, operation)
             try:
-                cleanup(data, operation)
+                cleanup(state, operation)
                 for child in records:
-                    cleanup(data, child["id"])
+                    cleanup(state, child["id"])
             except ManagerError:
                 if row["status"] not in TERMINAL:
                     with state.transaction():

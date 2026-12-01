@@ -151,7 +151,7 @@ def _snapshot(data: Path, state: State, operation: str, p: dict, image: str) -> 
             staged = copy_stage(src, path, dst, ("input", _slot(index)),
                                 expected=expected.fingerprint, cancel=cancelled)
             entries.append({"path": list(path), "fingerprint": staged.fingerprint})
-    sandbox.run(data, operation, image, MODES[p["scope"]])
+    sandbox.run(data, state, operation, image, MODES[p["scope"]])
     with private_root(work) as dst:
         for index, entry in enumerate(entries):
             verify_stage(dst, ("input", _slot(index)), entry["fingerprint"], sync=True)

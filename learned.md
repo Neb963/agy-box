@@ -22,3 +22,5 @@ Record concrete mistakes, blockers and reproducible lessons here as they arise. 
 
 - Fedora TCG VM job 142604715035 passed with enforcing SELinux, Docker's SELinux security option, GTK/VTE imports and real Btrfs rename probes. gobject-introspection supplies the xlib typelib on this Fedora 43 image; include the dependency in the installer. Do not confuse Btrfs primitive verification with full application label isolation or owner acceptance.
 - A parser Docker create can outlive its client just like a box create. Persist a launch marker before submission and do not clear an ambiguous same-boot absence merely because the host worker is gone.
+
+- Keep parser launch intent in SQLite's operation payload, not a separate on-disk intent marker: SPEC §8.2 requires one durable journal authority.

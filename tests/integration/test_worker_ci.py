@@ -241,11 +241,11 @@ class WorkerIntegration(unittest.TestCase):
             self.operations.append(operation)
             with state.transaction():
                 transition(state, operation, "active")
-            _write_marker(DATA, operation, None, replace=False)
+            _write_marker(state, operation, None, replace=False)
             parser = docker("create", "--network", "none", "--entrypoint", "/usr/bin/sleep",
                             "--label", "io.agy-box.parser=true", "--label",
                             "io.agy-box.operation-id=" + operation, self.image, "120").stdout.strip()
-            _write_marker(DATA, operation, parser, replace=True)
+            _write_marker(state, operation, parser, replace=True)
             docker("start", parser)
             with self.assertRaises(ManagerError) as error:
                 sup.recover(DATA, state, operation)
@@ -262,7 +262,8 @@ class WorkerIntegration(unittest.TestCase):
             self.assertEqual(_workers(operation), [])
             self.assertIn(inspect_managed(a), STOPPED)
             self.assertEqual(inspect_managed(unrelated), "running")
-            self.assertFalse((DATA / "locks" / ("parser-" + operation + ".json")).exists())
+            from agybox.sandbox import _marker_value
+            self.assertIsNone(_marker_value(state, operation))
             self.assertNotEqual(command("/usr/bin/systemctl", "show", sup.unit(operation),
                                         "--property=ActiveState", check=False).stdout.strip(), "ActiveState=failed")
         stop_container(unrelated)
