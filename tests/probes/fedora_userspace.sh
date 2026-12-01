@@ -27,7 +27,7 @@ printf 'Fedora userspace commit=%s base=%s\n' "$GITHUB_SHA" "$base"
 docker build --tag "$tag" --build-arg "FEDORA_BASE=$base" - <<'DOCKERFILE'
 ARG FEDORA_BASE=registry.fedoraproject.org/fedora:43
 FROM ${FEDORA_BASE}
-RUN dnf -y --setopt=install_weak_deps=False install python3 python3-gobject gtk3 vte291 xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon procps-ng shadow-utils dejavu-sans-mono-fonts rsync git-core && \
+RUN dnf -y --setopt=install_weak_deps=False install python3 python3-gobject gtk3 vte291 gobject-introspection xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon procps-ng shadow-utils dejavu-sans-mono-fonts rsync git-core && \
     dnf clean all && dbus-uuidgen > /etc/machine-id && \
     dbus-uuidgen --ensure=/etc/machine-id && \
     useradd --uid 20001 --create-home --shell /bin/bash agyci
@@ -45,7 +45,8 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
     grep -qxE "[0-9a-f]{32}" /etc/machine-id
     echo "PASS: disposable D-Bus machine identity initialized"
     python3 --version
-    rpm -q python3 python3-gobject gtk3 vte291 xorg-x11-server-Xvfb dbus-daemon
+    rpm -q python3 python3-gobject gtk3 vte291 gobject-introspection xorg-x11-server-Xvfb dbus-daemon
+    rpm -qf /usr/lib64/girepository-1.0/xlib-2.0.typelib
     python3 -B -m unittest discover -s tests/unit -p "test_*.py" -v
     python3 -B -m unittest discover -s tests/probes -p "test_*.py" -v
     mkdir -m 0700 /tmp/agy-ci-runtime
