@@ -63,7 +63,7 @@ class ReleaseTests(unittest.TestCase):
 
 
     def test_requires_bundled_image_and_exact_metadata(self):
-        with self.assertRaisesRegex(installer.InstallError, "complete private CI candidate"):
+        with self.assertRaisesRegex(installer.InstallError, "complete verified CI candidate"):
             installer.image_descriptor(b"{}")
         image = {"id": "sha256:" + "a"*64, "sha256": "b"*64, "size": 7}
         self.assertEqual(installer.image_descriptor(json.dumps({"image": image})), image)

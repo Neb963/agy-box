@@ -281,14 +281,22 @@ def image_descriptor(raw):
     """The trusted release contains the exact CI-tested Docker image."""
     try:
         image = json.loads(raw)["image"]
-        require(type(image) is dict and set(image) == {"id", "sha256", "size"}
+        require(type(image) is dict and set(image) in ({"id", "sha256", "size"}, {"id", "manifest_id", "sha256", "size"})
                 and type(image["id"]) is str and IMAGE_ID.fullmatch(image["id"])
+                and ("manifest_id" not in image or (type(image["manifest_id"]) is str
+                     and IMAGE_ID.fullmatch(image["manifest_id"]) and image["manifest_id"] != image["id"]))
                 and type(image["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", image["sha256"])
                 and type(image["size"]) is int and 0 < image["size"] <= IMAGE_LIMIT,
                 "Invalid bundled image descriptor.")
         return image
     except (KeyError, TypeError, ValueError):
-        raise InstallError("This archive does not contain a verified box image. Use the complete private CI candidate.") from None
+        raise InstallError("This archive does not contain a verified box image. Use the complete verified CI candidate.") from None
+
+
+def image_candidates(descriptor):
+    # Old releases remain rollback-readable; new ones bind both exact digests.
+    return ((descriptor["id"], descriptor["manifest_id"]) if "manifest_id" in descriptor
+            else (descriptor["id"],))
 
 
 def stage_image(source, stage, descriptor):
@@ -402,18 +410,25 @@ def inspect_image(value):
     return True
 
 
-def load_image(source, stage, descriptor):
+def load_image(source, stage, descriptor, *, expected=None):
+    candidates = image_candidates(descriptor)
+    if expected is not None:
+        require(expected in candidates, "Installed image identity differs.")
+        candidates = (expected,)
     archive = stage_image(source, stage, descriptor)
     try:
-        value = descriptor["id"]
-        if not inspect_image(value):
+        value = next((identity for identity in candidates if inspect_image(identity)), None)
+        if value is None:
             print("Loading the CI-tested Ubuntu box image.", flush=True)
             result = command(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
                               "image", "load", "--input", str(archive)], check=False, timeout=1200)
             require(result.returncode == 0,
                     "Docker could not load the verified box image. Check daemon storage and Diagnostics; previous release retained.")
-        require(inspect_image(value), "The exact CI-tested image is unavailable after load.")
+            value = next((identity for identity in candidates if inspect_image(identity)), None)
+        require(value is not None, "The exact CI-tested image is unavailable after load. Expected: "
+                + ", ".join(candidates))
         atomic(stage / "image.id", (value + "\n").encode("ascii"), 0o644)
+        print("Verified installed image: " + value, flush=True)
     finally:
         archive.unlink(missing_ok=True)
         sync_dir(stage)
@@ -430,7 +445,7 @@ def validate_release(path, *, image=True):
     if image:
         trusted(path / "image.id", mode=0o644)
         image_id = (path / "image.id").read_text().strip()
-        require(image_id == image_descriptor(raw)["id"] and inspect_image(image_id),
+        require(image_id in image_candidates(image_descriptor(raw)) and inspect_image(image_id),
                 "Installed image identity unavailable.")
     return version
 
@@ -562,12 +577,12 @@ def install(entry):
             validate_release(dest, image=False)
             require((dest / "release.json").read_bytes() == raw, "Version collision: release manifest differs.")
             trusted(dest / "image.id", mode=0o644)
-            require((dest / "image.id").read_text().strip() == descriptor["id"], "Installed image identity differs.")
-            if not inspect_image(descriptor["id"]):
-                # An unused image may have been removed by the operator.
-                # Restore only the exact bundled image, not installed code.
+            installed = (dest / "image.id").read_text().strip()
+            require(installed in image_candidates(descriptor), "Installed image identity differs.")
+            if not inspect_image(installed):
+                # Repair only the recorded exact identity, not installed code.
                 with tempfile.TemporaryDirectory(prefix=".image-", dir=releases) as temporary:
-                    load_image(SOURCE, Path(temporary), descriptor)
+                    load_image(SOURCE, Path(temporary), descriptor, expected=installed)
             validate_release(dest)
         else:
             stage = releases / (".stage-" + secrets.token_hex(12))

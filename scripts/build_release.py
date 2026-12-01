@@ -19,31 +19,87 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _blob_path(identity):
+    if type(identity) is not str or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
+        raise ValueError("Invalid OCI blob identity")
+    return "blobs/sha256/" + identity[7:]
+
+
+def _member(archive, name):
+    matches = [item for item in archive.getmembers() if item.name == name]
+    if len(matches) != 1 or not matches[0].isfile():
+        raise ValueError("Missing, duplicate or nonregular image member: " + name)
+    return matches[0]
+
+
+def _read_member(archive, name, limit):
+    member = _member(archive, name)
+    if not 0 < member.size <= limit:
+        raise ValueError("Invalid image metadata size: " + name)
+    return archive.extractfile(member).read()
+
+
 def describe_image(image, image_id):
     if (not image.is_file() or image.is_symlink() or not 0 < image.stat().st_size <= IMAGE_LIMIT
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)):
         raise ValueError("Invalid image payload or identity")
-    # Docker save by ID is deliberately untagged: loading this archive
-    # cannot overwrite an unrelated host tag. Validate the actual manifest.
+    # Classic image stores identify configurations; containerd identifies
+    # OCI targets. Bind both exact digests to one untagged payload.
     with tarfile.open(image, "r:gz") as archive:
-        member = archive.getmember("manifest.json")
-        if not member.isfile() or member.size > 1024 * 1024:
-            raise ValueError("Invalid Docker image manifest")
-        entries = json.load(archive.extractfile(member))
-        if type(entries) is not list or len(entries) != 1 or entries[0].get("RepoTags"):
+        entries = json.loads(_read_member(archive, "manifest.json", 1024 * 1024))
+        if (type(entries) is not list or len(entries) != 1 or type(entries[0]) is not dict
+                or entries[0].get("RepoTags")):
             raise ValueError("Expected one untagged Docker image")
-        config = entries[0]["Config"]
-        config_entry = archive.getmember(config)
-        if not config_entry.isfile() or config_entry.size > 4 * 1024 * 1024:
-            raise ValueError("Invalid Docker image configuration")
-        raw = archive.extractfile(config_entry).read()
+        entry = entries[0]
+        config = _blob_path(image_id)
+        if entry.get("Config") != config:
+            raise ValueError("Image configuration path differs from tested ID")
+        raw = _read_member(archive, config, 4 * 1024 * 1024)
         if "sha256:" + hashlib.sha256(raw).hexdigest() != image_id:
             raise ValueError("Image configuration differs from tested ID")
         value = json.loads(raw)
         if (value.get("architecture") != "amd64" or value.get("os") != "linux"
                 or value.get("config", {}).get("Labels", {}).get("io.agy-box.image") != "true"):
             raise ValueError("Invalid box image platform or label")
-    return {"id": image_id, "sha256": digest(image), "size": image.stat().st_size}
+        layout = json.loads(_read_member(archive, "oci-layout", 1024))
+        if layout != {"imageLayoutVersion": "1.0.0"}:
+            raise ValueError("Unsupported OCI image layout")
+        index = json.loads(_read_member(archive, "index.json", 1024 * 1024))
+        manifests = index.get("manifests")
+        if index.get("schemaVersion") != 2 or type(manifests) is not list or len(manifests) != 1:
+            raise ValueError("Expected one OCI manifest")
+        descriptor = manifests[0]
+        if (type(descriptor) is not dict or descriptor.get("annotations")
+                or descriptor.get("mediaType") != "application/vnd.oci.image.manifest.v1+json"):
+            raise ValueError("Expected a single untagged OCI image manifest")
+        manifest_id = descriptor.get("digest")
+        body = _read_member(archive, _blob_path(manifest_id), 4 * 1024 * 1024)
+        if (type(descriptor.get("size")) is not int or descriptor["size"] != len(body)
+                or "sha256:" + hashlib.sha256(body).hexdigest() != manifest_id
+                or manifest_id == image_id):
+            raise ValueError("OCI manifest digest or size differs")
+        manifest = json.loads(body)
+        config_ref = manifest.get("config", {})
+        if (manifest.get("schemaVersion") != 2 or manifest.get("mediaType") != descriptor["mediaType"]
+                or config_ref.get("mediaType") != "application/vnd.oci.image.config.v1+json"
+                or config_ref.get("digest") != image_id or config_ref.get("size") != len(raw)):
+            raise ValueError("OCI manifest does not reference the tested configuration")
+        layers = manifest.get("layers")
+        if type(layers) is not list or not layers:
+            raise ValueError("Invalid OCI image layers")
+        layer_paths = []
+        for layer in layers:
+            name = _blob_path(layer.get("digest"))
+            if type(layer.get("size")) is not int or _member(archive, name).size != layer["size"]:
+                raise ValueError("OCI layer size differs")
+            layer_paths.append(name)
+        if entry.get("Layers") != layer_paths:
+            raise ValueError("Docker and OCI layer order differs")
+        if any(item.name == "repositories" for item in archive.getmembers()):
+            if json.loads(_read_member(archive, "repositories", 1024 * 1024)) != {}:
+                raise ValueError("Unexpected legacy repository tags")
+    return {"id": image_id, "manifest_id": manifest_id,
+            "sha256": digest(image), "size": image.stat().st_size}
 
 
 def build(version, output, image=None, image_id=None):

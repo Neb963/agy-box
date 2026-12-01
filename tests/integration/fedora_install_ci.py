@@ -290,9 +290,16 @@ def main():
     assert "docker" not in command("/usr/bin/id", "-nG", OWNER).stdout.split()
     helper("startup")
     a, b, image = runtime_test()
-    assert image == manifest["image"]["id"]
+    descriptor = manifest["image"]
+    assert image in (descriptor["id"], descriptor["manifest_id"]), image
+    driver_status = dict(json.loads(docker("info", "--format", "{{json .DriverStatus}}").stdout) or [])
+    if driver_status.get("driver-type") == "io.containerd.snapshotter.v1":
+        assert image == descriptor["manifest_id"], image
+    else:
+        assert image == descriptor["id"], image
+    assert (BASE / "active" / "image.id").read_text().strip() == image
     assert docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip() == image
-    print("PASS: installed image is byte-identified with the actual Ubuntu CI-tested image", flush=True)
+    print("PASS: installed exact CI-tested image with native image-store identity", flush=True)
     lock = BASE / "upgrade.lock"
     inode = lock.stat().st_ino
     before = state_data()
