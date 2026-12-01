@@ -1,6 +1,6 @@
 # Current handoff
 
-Current phase: **P1a ready: G1 resolved by owner-approved Fedora host amendment.** P0a-P0d are complete. Production implementation and release remain pending.
+Current phase: **P1a implementation in verification.** G1 resolved; P0a-P0d complete. Typed state, locks, fixed helper dispatch and Docker identity boundary landed in `621f9f9b8cadd95bfe924e8007d90de7758e0d9b`. Production code is not yet release-ready.
 
 ## Completed and verified
 
@@ -31,7 +31,8 @@ Earlier failed PTY runs and the root cause are retained in `docs/p0-compatibilit
 
 ## Next implementation
 
-- [ ] P1a: typed state schema, fixed helper dispatch, authorization, nonblocking lifetime/per-box lock bootstrap; test invalid arguments, injection and unmanaged resource rejection. Then P1b and P1c.
+- [x] P1a initial typed state schema, fixed helper dispatch, nonblocking lifetime/per-box locks, identity validation and isolated owner-authorized launcher.
+- [ ] P1a verification: CI now covers production paths, deterministic boundary tests, and actual sudo owner/lock/I/O policy. Inspect exact-commit Actions run and fix any failures before marking P1a complete; then P1b and P1c.
 - [ ] Probe disposable Fedora VM feasibility and document evidence. If unavailable, require authorized owner-local host-specific tests; continue portable implementation independently.
 
 The requested path is absent; nearest ancestor is Btrfs. Final mount/rename domain, Docker compatibility, package installation, enforcing SELinux labels and Fedora desktop behavior still require actual verification. No owner-host mutation was performed. Ubuntu CI is generic evidence, not Fedora validation.

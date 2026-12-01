@@ -6,11 +6,25 @@ on:
       - '.github/workflows/ci.yml'
       - 'tests/probes/**'
       - 'tests/fixtures/**'
+      - 'agybox/**'
+      - 'bin/**'
+      - 'tests/unit/**'
+      - 'tests/integration/**'
+      - 'Dockerfile'
+      - 'container/**'
+      - 'install.sh'
   pull_request:
     paths:
       - '.github/workflows/ci.yml'
       - 'tests/probes/**'
       - 'tests/fixtures/**'
+      - 'agybox/**'
+      - 'bin/**'
+      - 'tests/unit/**'
+      - 'tests/integration/**'
+      - 'Dockerfile'
+      - 'container/**'
+      - 'install.sh'
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,9 +38,23 @@ jobs:
           persist-credentials: false
       - name: Static and deterministic probe tests
         run: |
-          for script in tests/probes/*.sh; do bash -n "$script"; done
+          echo "Commit: $GITHUB_SHA"
+          python3 --version
+          for script in tests/probes/*.sh tests/integration/*.sh; do bash -n "$script"; done
+          python3 -m compileall -q agybox tests/unit bin/agy-box-helper
+          python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
           python3 -m compileall -q tests/probes
           python3 -m unittest discover -s tests/probes -p 'test_*.py' -v
+  p1-authorization:
+    needs: static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Installed helper and effective sudo authorization
+        run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/integration/helper-auth.sh
   p0-runner:
     needs: static
     runs-on: ubuntu-24.04
