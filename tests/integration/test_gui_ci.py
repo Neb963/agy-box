@@ -1,9 +1,11 @@
 """Real GTK/VTE smoke on Xvfb; no privileged/live provider operation."""
 import unittest
+import time
+from unittest.mock import patch
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Vte", "2.91")
-from gi.repository import Gtk, Vte, Gdk
+from gi.repository import Gtk, Vte, Gdk, GLib
 from agybox.gui import Window, TerminalView
 from agybox.model import new_id
 
@@ -37,5 +39,45 @@ class GuiTests(unittest.TestCase):
                 Gtk.main_iteration_do(False)
             self.assertEqual(clipboard.wait_for_text(), "synthetic-canary")
             term.destroy()
+        finally:
+            w.destroy()
+
+    def test_actual_vte_spawn_and_stale_startup_controls(self):
+        app = Gtk.Application(application_id="io.agybox.TestSpawn")
+        app.register(None)
+        w = Window(app, schedule=False)
+        try:
+            identifier = new_id()
+            row = {"box": {"id": identifier, "name": "PTY", "relay": "se-sto-wg-001"},
+                   "busy": False, "docker_state": "running", "offline": False, "observation": None}
+            w.accept_overview([row], [])
+            w.set_selection(identifier)
+            terminal = w.terminals[identifier]
+            w.ready = False
+            w.update_selected()
+            self.assertFalse(w.controls["stop"].get_sensitive())
+            self.assertFalse(w.create_control.get_sensitive())
+            terminal.open("shell", "normal")
+            self.assertFalse(terminal.sessions)
+            w.ready = True
+            w.update_selected()
+            # Substitute only the privileged executable with a fixed local
+            # synthetic program. The real VTE spawn path and child-exited
+            # signals are exercised, not mocked.
+            with patch("agybox.gui.HELPER", ["/bin/sh", "-c", "printf synthetic-vte; sleep 0.2", "fixture"]):
+                terminal.open("shell", "normal")
+            self.assertTrue(terminal.sessions)
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                while GLib.MainContext.default().pending():
+                    GLib.MainContext.default().iteration(False)
+                if any(not value[1] for value in terminal.sessions.values()):
+                    break
+                time.sleep(.02)
+            else:
+                self.fail("VTE child did not exit")
+            view, running = terminal.sessions[("shell", "normal")]
+            self.assertFalse(running)
+            self.assertFalse(view.get_allow_hyperlink())
         finally:
             w.destroy()

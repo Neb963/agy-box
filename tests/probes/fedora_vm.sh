@@ -111,6 +111,7 @@ test -n "$ready" || { echo "Fedora VM SSH readiness timed out" >&2; tail -10 qem
 ssh_guest 'cat > /tmp/agy-candidate.tar.gz' < candidate.tar.gz
 ssh_guest 'cat > /tmp/agy-upgrade.tar.gz' < upgrade.tar.gz
 ssh_guest 'cat > /tmp/agy-fedora-install.py' < "$repo/tests/integration/fedora_install_ci.py"
+ssh_guest 'cat > /tmp/pty_driver.py' < "$repo/tests/integration/pty_driver.py"
 ssh_guest 'sudo -n bash -s' <<'GUEST'
 set -euo pipefail
 . /etc/os-release

@@ -87,6 +87,72 @@ def state_data():
         return conn.execute("SELECT id,container,name,relay FROM boxes ORDER BY id").fetchall()
 
 
+def production_terminal(box):
+    from pty_driver import Terminal
+    argv = ["/usr/sbin/runuser", "-u", OWNER, "--", "/usr/bin/sudo", "-n",
+            str(BASE / "helper"), "terminal", box.id, "shell", "", "offline"]
+    tmux = ["exec", "--user", "1000:1000", box.container, "/usr/bin/tmux",
+            "-S", "/run/agy-box/tmux.sock"]
+    terminal = Terminal(argv)
+    def wait_ready():
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            result = docker(*tmux, "list-clients", "-F", "#{client_key_table}", check=False)
+            if result.returncode == 0 and result.stdout.strip() == "root":
+                return
+            time.sleep(.2)
+        raise AssertionError("Production tmux client did not attach")
+    try:
+        wait_ready()
+        # Split expected output markers so an echoed command is not evidence.
+        terminal.send("export AGYBOX_PTY_TEST=persisted; printf '[%s:%s]\\n' marker 'snowman=☃'\n".encode("utf-8"))
+        terminal.expect("[marker:snowman=☃]".encode("utf-8"))
+        terminal.resize(37, 111)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            size = docker(*tmux, "display-message", "-p", "-t", "shell", "#{window_height} #{window_width}").stdout.strip()
+            if size in ("36 111", "37 111"):
+                break
+            time.sleep(.2)
+        else:
+            raise AssertionError("Resize did not reach tmux")
+        terminal.send(b"printf '[%s]\\n' sleeping; sleep 120; printf '[%s]\\n' unwanted\n")
+        terminal.expect(b"[sleeping]")
+        terminal.send(b"\x03")
+        terminal.send(b"printf '[%s]\\n' interrupted\n")
+        terminal.expect(b"[interrupted]")
+        assert b"[unwanted]" not in terminal.buffer
+        assert docker(*tmux, "show-options", "-gv", "set-clipboard").stdout.strip() == "off"
+        assert docker(*tmux, "show-options", "-gv", "allow-passthrough").stdout.strip() == "off"
+        time.sleep(.1)
+        terminal.send(b"\x02")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if docker(*tmux, "list-clients", "-F", "#{client_key_table}").stdout.strip() == "prefix":
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError("Production tmux prefix not recognized")
+        terminal.send(b"d")
+        terminal.finish()
+    except Exception:
+        print("Synthetic production terminal tail:", repr(terminal.buffer[-1024:]), flush=True)
+        raise
+    finally:
+        terminal.close()
+    docker(*tmux, "has-session", "-t", "shell")
+    terminal = Terminal(argv)
+    try:
+        wait_ready()
+        terminal.send(b"printf '[%s]\\n' \"$AGYBOX_PTY_TEST\"\n")
+        terminal.expect(b"[persisted]")
+        terminal.send(b"exit\n")
+        terminal.finish()
+    finally:
+        terminal.close()
+    print("PASS: installed owner sudo/helper/Docker/tmux PTY, Unicode, resize, Ctrl-C, detach and shell state persistence", flush=True)
+
+
 def runtime_test():
     sys.path.insert(0, str((BASE / "active").resolve()))
     from agybox.state import State
@@ -110,6 +176,7 @@ def runtime_test():
         verify_mount_contexts(DATA, box, running=True)
         docker("exec", "--user", "1000:1000", box.container, "/bin/sh", "-c",
                "printf synthetic > /workspace/canary; printf private > /home/agy/private")
+    production_terminal(a)
     assert _mount_label(a) != _mount_label(b)
     # A deliberately unlabeled test-only bind in a different container
     # must not read the other box's private MCS category even as UID 0.
