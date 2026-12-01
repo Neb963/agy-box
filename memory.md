@@ -3,7 +3,7 @@
 - Keep GitHub credential copies local and independent; one manual provisioning step.
 - Keep usage/quota monitoring and AGY automation out of scope.
 - Owner report confirms Fedora 43 KDE, x86-64, SELinux Enforcing and Btrfs at the existing `/var/lib` ancestor; planned path `/var/lib/agy-box` does not yet exist. See `docs/host-baseline.md` and issue #1. G1 resolved by explicit owner approval of the Fedora-specific normative amendment; the Ubuntu 24.04 box image is independent of the host.
-- v0.6 is the owner-approved Fedora amendment to the independently audited v0.5 contract; use the implementation notes in PLAN.md.
+- v0.6 is the owner-approved Fedora amendment to the independently audited v0.5 contract. v0.7 is the owner-approved public repository/CI amendment to conserve CI credits (2026-12-01); all live data and credentials remain local. Use the implementation notes in PLAN.md.
 - The real public catalog captured by P0 has `wireguard.port_ranges` including 51820. Its off-VPN connection response has no relay-hostname field. Do not treat that negative fixture as a positive selected-relay schema; see the frozen provenance and `docs/p0-compatibility.md`.
 
 - Owner UID transfers use GNU cp with pinned directory FDs and manifest verification; root-managed transfers retain rsync. Real installed worker evidence is in 46645471349.

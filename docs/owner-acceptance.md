@@ -4,7 +4,7 @@ Status: **not executed**. The following is a local, explicitly authorized accept
 
 ## 1. Verify and install the candidate
 
-Use a private artifact named `agy-box-automated-candidate-<commit>` from a successful full CI run. Check that the Fedora guest job and all other required jobs passed, including the candidate-archive job. Confirm that `verification.txt` identifies that commit and run. An artifact is an acceptance candidate, not an approved production release. The complete archive includes the tested Ubuntu image; source-only archives are deliberately rejected. All approved features are present without development feature flags. Normal network/authentication, confirmation and recovery prerequisites still apply.
+Use the verified workflow artifact named `agy-box-automated-candidate-<commit>` from a successful full CI run. Check that the Fedora guest job and all other required jobs passed, including the candidate-archive job. Confirm that `verification.txt` identifies that commit and run. An artifact is an acceptance candidate, not an approved production release. The complete archive includes the tested Ubuntu image; source-only archives are deliberately rejected. All approved features are present without development feature flags. Normal network/authentication, confirmation and recovery prerequisites still apply.
 
 In the directory containing the extracted workflow artifact, verify its archive checksum before unpacking. Replace the placeholder with the full 40-character commit from the verified run:
 

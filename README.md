@@ -4,11 +4,11 @@ A personal Linux desktop manager for persistent isolated development boxes. Each
 
 **Status:** implementation and release verification in progress. No production release is approved yet. See [SPEC.md](SPEC.md) for behavior, [PLAN.md](PLAN.md) for phases, and [todo.md](todo.md) for exact CI and acceptance evidence.
 
-A full candidate archive contains the installer, versioned application code, pinned box image recipe and the exact CI-tested Ubuntu image. Installation loads the verified image; it does not rebuild it or require Buildx. A source-only archive is not installable. After all automated gates pass, an explicitly authorized owner can extract the verified private candidate and run `sudo ./install.sh` for [owner acceptance](docs/owner-acceptance.md). This is not production release approval. Rollback and uninstall use the same archive with `--rollback` or `--uninstall`; uninstall retains box data and containers. Do not run an unverified candidate on the owner host. Never configure live credentials in GitHub Actions. No AGY account automation or usage monitoring is part of this project.
+A full candidate archive contains the installer, versioned application code, pinned box image recipe and the exact CI-tested Ubuntu image. Installation loads the verified image; it does not rebuild it or require Buildx. A source-only archive is not installable. After all automated gates pass, an explicitly authorized owner can extract the verified candidate and run `sudo ./install.sh` for [owner acceptance](docs/owner-acceptance.md). This is not production release approval. Rollback and uninstall use the same archive with `--rollback` or `--uninstall`; uninstall retains box data and containers. Do not run an unverified candidate on the owner host. Never configure live credentials in GitHub Actions. No AGY account automation or usage monitoring is part of this project.
 
 ## Development
 
-Use the private GitHub repository as the durable source of truth. Read [AGENTS.md](AGENTS.md) before editing; use [ci-guidelines.md](ci-guidelines.md) when changing CI. Live owner tests use local credentials only.
+Use the public GitHub repository as the durable source of truth. Public visibility is owner-approved to conserve CI credits; all published evidence and fixtures must be synthetic or sanitized. Read [AGENTS.md](AGENTS.md) before editing; use [ci-guidelines.md](ci-guidelines.md) when changing CI. Live owner tests use local credentials only.
 
 The sole supported host is Fedora 43 KDE, x86-64, enforcing SELinux. G1 is resolved by the owner-approved v0.6 amendment. The Ubuntu 24.04 box image is independent of the host distribution.
 

@@ -1,6 +1,6 @@
 # CI guidelines
 
-Apply SPEC.md §12. Use GitHub-hosted ubuntu-24.04 VMs, read-only token permissions and full-SHA action pins. Keep the repository private. Never use owner GitHub/Google/Mullvad credentials, secrets or a persistent owner-host runner. Synthetic data only.
+Apply SPEC.md §12. Use GitHub-hosted ubuntu-24.04 VMs, read-only token permissions and full-SHA action pins. Public visibility is owner-approved under SPEC.md v0.7; treat all logs, artifacts and history as public. Publish only synthetic fixtures and sanitized evidence. Never upload owner transcripts, personal diagnostics or private workspace data. Never use owner GitHub/Google/Mullvad credentials, secrets or a persistent owner-host runner. Synthetic data only.
 
 - P0 probes real runner capabilities before relying on them: Docker/cgroups, namespaces, WireGuard, nftables, cross-directory rename, GTK/VTE/Xvfb, systemd transient service lifecycle. Treat a probe failure as evidence, not an excuse to mock.
 - Start with one workflow. Add scoped jobs as code lands; always include shared dependencies in relevance checks. Full regression at milestones and release. A skipped job is not a pass.
