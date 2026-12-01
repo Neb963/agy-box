@@ -126,7 +126,11 @@ def _load(state: State, operation: str) -> tuple[dict, str]:
         box_id(record["snapshot"])
         if record["phase"] not in ("prepared", "committing", "committed", "rolled_back"):
             raise ValueError()
-        if type(record["targets"]) is not list or len(record["targets"]) > 4096:
+        if type(record["roots"]) is not list or len(record["roots"]) != 3:
+            raise ValueError()
+        for identity in record["roots"]:
+            Identity.from_json(identity)
+        if type(record["targets"]) is not list or not 1 <= len(record["targets"]) <= 4096:
             raise ValueError()
         if type(record["parents"]) is not list or type(record["probes"]) is not list:
             raise ValueError()
@@ -144,7 +148,12 @@ def _load(state: State, operation: str) -> tuple[dict, str]:
                 raise ValueError()
             if item["old"] is not None and not DIGEST.fullmatch(item["old_fingerprint"]):
                 raise ValueError()
-            if item["skip"] not in (True, False):
+            ancestor = tuple(item["ancestor"])
+            check_parts(ancestor, allow_root=True)
+            if path[:len(ancestor)] != ancestor or len(ancestor) >= len(path):
+                raise ValueError()
+            Identity.from_json(item["ancestor_identity"])
+            if type(item["skip"]) is not bool:
                 raise ValueError()
         for parent in record["parents"]:
             _parts(parent["path"])
@@ -434,8 +443,13 @@ def recover(state: State, operation: str, roots: tuple[Root, Root, Root]) -> str
     try:
         if record["phase"] == "prepared":
             # No mutation was permitted before durable committing.
+            target, stage, backup = roots
             for item in record["targets"]:
-                _rollback_target(roots, item)
+                _verify_ancestor(target, item)
+                path, slot = _parts(item["path"]), _slot(item["index"])
+                if (target.identity_at(path), stage.identity_at(slot), backup.identity_at(slot)) != (
+                        _id(item["old"]), _id(item["new"]), None):
+                    _fail("Prepared original or stage changed unexpectedly.")
         elif record["phase"] == "committing":
             _recover_probes(roots, record)
             for item in reversed(record["targets"]):

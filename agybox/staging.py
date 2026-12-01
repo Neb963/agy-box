@@ -144,7 +144,12 @@ def copy_stage(source: Root, source_parts: Parts, stage: Root, stage_parts: Part
     with source.parent(source_parts) as (src_fd, src_name), stage.parent(stage_parts) as (dst_fd, dst_name):
         if stage.identity_at(stage_parts) is not None:
             raise ManagerError("STAGE_EXISTS", "Stage already exists; reconcile rather than overwrite.")
-        _run_copy(fd_operand(src_fd, src_name), fd_operand(dst_fd, dst_name), cancel)
+        # A directory selection denotes its complete root, not a nested
+        # directory with the original basename inside the stage slot.
+        source_operand = fd_operand(src_fd, src_name)
+        if before.identity.kind == "directory":
+            source_operand += "/"
+        _run_copy(source_operand, fd_operand(dst_fd, dst_name), cancel)
         os.fsync(dst_fd)
     if scan_tree(source, source_parts).fingerprint != before.fingerprint:
         raise ManagerError("SOURCE_CHANGED", "Source changed during copy; destination was not committed.")

@@ -90,6 +90,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends rsync
           sudo --preserve-env=GITHUB_ACTIONS python3 -m unittest discover -s tests/integration -p 'test_storage_ci.py' -v
+          sudo --preserve-env=GITHUB_ACTIONS python3 -m unittest discover -s tests/integration -p 'test_transaction_ci.py' -v
   p0-runner:
     needs: static
     runs-on: ubuntu-24.04
