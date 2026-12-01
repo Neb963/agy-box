@@ -251,14 +251,17 @@ def observe_connection(raw: bytes | None, selected: str) -> Observation:
         data = strict_json(raw, MAX_OBSERVATION)
         if type(data) is not dict:
             raise ValueError("schema")
+        flag = data.get("mullvad_exit_ip")
         value = data.get("ip")
-        exit_ip = None if value is None else str(public_ip(value, 4))
+        try:
+            exit_ip = None if value is None else str(public_ip(value, 4))
+        except ValueError:
+            exit_ip = None
         hostname = data.get("mullvad_exit_ip_hostname")
         if hostname is not None:
             if type(hostname) is not str:
                 raise ValueError("hostname")
             hostname = relay_hostname(hostname.lower().removesuffix("."))
-        flag = data.get("mullvad_exit_ip")
         if flag is False:
             return Observation("Offline", exit_ip, hostname)
         if flag is not True or hostname is None or exit_ip is None:

@@ -112,7 +112,8 @@ python3 --version
 sudo -n dnf -y --setopt=install_weak_deps=False install \
   moby-engine docker-cli iproute wireguard-tools nftables rsync sudo \
   python3 python3-gobject gtk3 vte291 ca-certificates systemd container-selinux \
-  policycoreutils libselinux-utils btrfs-progs
+  policycoreutils libselinux-utils btrfs-progs /usr/lib64/girepository-1.0/xlib-2.0.typelib
+rpm -qf /usr/lib64/girepository-1.0/xlib-2.0.typelib
 python3 - <<'PY'
 import gi
 gi.require_version("Gtk", "3.0")

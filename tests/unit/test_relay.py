@@ -96,6 +96,8 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(check(True), "Unknown")
         self.assertEqual(check(1, relay), "Unknown")
         self.assertEqual(check(False), "Offline")
+        negative = (FIXTURE.parent / "connection-off-vpn.json").read_bytes()
+        self.assertEqual(observe_connection(negative, relay).status, "Offline")
         self.assertEqual(observe_connection(None, relay).status, "Unknown")
 
 
