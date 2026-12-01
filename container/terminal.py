@@ -12,9 +12,9 @@ def main():
     if os.geteuid() != 1000 or len(sys.argv) != 6:
         raise ValueError("Invalid terminal invocation")
     session, workspace, mode, started, inode = sys.argv[1:]
-    if (not re.fullmatch(r"(?:agy|shell|shell-(?:[1-9]|[12][0-9]|3[0-2]))", session)
+    if (not re.fullmatch(r"(?:agy(?:-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|shell|shell-(?:[1-9]|[12][0-9]|3[0-2]))", session)
             or mode not in ("normal", "offline", "recovery")
-            or (session == "agy" and mode != "normal")
+            or (session.startswith("agy") and mode != "normal")
             or (mode == "recovery" and session != "shell")):
         raise ValueError("Invalid session")
     if (Path("/proc/1/stat").read_text().rsplit(")", 1)[1].split()[19] != started
@@ -41,7 +41,11 @@ def main():
         subprocess.run([*base, "set-option", "-g", key, "off"],
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        check=False, timeout=5)
-    command = "/bin/bash -lc 'exec agy'" if session == "agy" else "/bin/bash -l"
+    if session.startswith("agy-"):
+        # Canonical UUID validated above; no arbitrary shell text.
+        command = "/bin/bash -lc 'exec agy --conversation " + session[4:] + "'"
+    else:
+        command = "/bin/bash -lc 'exec agy'" if session == "agy" else "/bin/bash -l"
     os.execv(base[0], [*base, "new-session", "-A", "-s", session, command])
 
 

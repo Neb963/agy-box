@@ -137,7 +137,7 @@ class TerminalView(Gtk.Box):
         term.get_accessible().set_name("Terminal " + session)
         term.connect("key-press-event", self.keys)
         title = Gtk.Box(spacing=5)
-        title.pack_start(label(session + (" · offline" if mode != "normal" else "")), True, True, 0)
+        title.pack_start(label(("Resume " + native_id[:8] + " · unverified") if native_id else session + (" · offline" if mode != "normal" else "")), True, True, 0)
         close = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
         close.set_relief(Gtk.ReliefStyle.NONE)
         close.get_accessible().set_name("Detach terminal")
@@ -258,7 +258,8 @@ class Window(Gtk.ApplicationWindow):
         return FilesView(self)
 
     def make_conversations(self):
-        return label("Conversation view requires the confined conversation implementation.")
+        from .conversations_view import ConversationsView
+        return ConversationsView(self)
 
     def closed(self, *_):
         self.alive = False
@@ -340,8 +341,9 @@ class Window(Gtk.ApplicationWindow):
             self.set_selection(chosen.identifier if chosen else None)
         else:
             self.update_selected()
-        if signature != old_signature and hasattr(self.files, "select_box"):
+        if signature != old_signature:
             self.files.select_box(self.selected)
+            self.conversations.select_box(self.selected)
         for identifier in list(self.terminals):
             if identifier not in new:
                 self.terminals[identifier].destroy()
