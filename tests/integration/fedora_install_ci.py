@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import pwd
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import time
 
 BASE = Path("/opt/agy-box")
@@ -95,7 +98,134 @@ def submit(name, p):
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def distinct_image_fixture(source, destination, descriptor, version):
+    """Guest-only image generation change; never part of the published candidate.
+
+    Preserve every tested layer and alter only a synthetic config label.
+    Rebuild both Docker/OCI metadata representations and content identities.
+    The actual installer must load the new untagged payload and validate it.
+    """
+    def blob(identity):
+        assert re.fullmatch(r"sha256:[0-9a-f]{64}", identity)
+        return "blobs/sha256/" + identity[7:]
+
+    def encode(value):
+        return json.dumps(value, separators=(",", ":")).encode("utf-8")
+
+    def identity(raw):
+        return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+    old_config, old_manifest = blob(descriptor["id"]), blob(descriptor["manifest_id"])
+    names = {old_config, old_manifest, "manifest.json", "index.json"}
+    metadata = {}
+    with tarfile.open(source, "r|gz") as archive:
+        for item in archive:
+            if item.name in names:
+                assert item.isfile() and 0 < item.size <= 4 * 1024**2
+                assert item.name not in metadata
+                metadata[item.name] = archive.extractfile(item).read()
+    assert set(metadata) == names
+    assert identity(metadata[old_config]) == descriptor["id"]
+    assert identity(metadata[old_manifest]) == descriptor["manifest_id"]
+    config = json.loads(metadata[old_config])
+    config["config"]["Labels"]["io.agy-box.ci-upgrade-fixture"] = version
+    config_raw = encode(config)
+    config_id = identity(config_raw)
+    manifest = json.loads(metadata[old_manifest])
+    assert manifest["config"]["digest"] == descriptor["id"]
+    manifest["config"].update(digest=config_id, size=len(config_raw))
+    manifest_raw = encode(manifest)
+    manifest_id = identity(manifest_raw)
+    legacy = json.loads(metadata["manifest.json"])
+    assert len(legacy) == 1 and legacy[0]["Config"] == old_config and not legacy[0].get("RepoTags")
+    legacy[0]["Config"] = blob(config_id)
+    index = json.loads(metadata["index.json"])
+    assert len(index["manifests"]) == 1 and index["manifests"][0]["digest"] == descriptor["manifest_id"]
+    assert not index["manifests"][0].get("annotations")
+    index["manifests"][0].update(digest=manifest_id, size=len(manifest_raw))
+    replacements = {old_config: (blob(config_id), config_raw),
+                    old_manifest: (blob(manifest_id), manifest_raw),
+                    "manifest.json": ("manifest.json", encode(legacy)),
+                    "index.json": ("index.json", encode(index))}
+    assert config_id != descriptor["id"] and manifest_id != descriptor["manifest_id"]
+    with tarfile.open(source, "r|gz") as archive, tarfile.open(destination, "w:gz", compresslevel=1) as output:
+        for item in archive:
+            if item.name in replacements:
+                name, raw = replacements.pop(item.name)
+                member = tarfile.TarInfo(name)
+                member.size, member.mode = len(raw), 0o644
+                output.addfile(member, io.BytesIO(raw))
+            else:
+                assert item.isfile() or item.isdir(), item.name
+                output.addfile(item, archive.extractfile(item) if item.isfile() else None)
+    assert not replacements
+    return {"id": config_id, "manifest_id": manifest_id,
+            "sha256": digest(destination), "size": destination.stat().st_size}
+
+
+def make_upgrade_fixture(initial, upgrade, version):
+    shutil.copytree(initial, upgrade, ignore=shutil.ignore_patterns("box-image.tar.gz"))
+    release = json.loads((initial / "release.json").read_text())
+    release["version"] = version
+    release["image"] = distinct_image_fixture(initial / "box-image.tar.gz", upgrade / "box-image.tar.gz",
+                                              release["image"], version)
+    (upgrade / "release.json").write_text(json.dumps(release, indent=2) + "\n")
+    return release
+
+
+def registered_image():
+    with sqlite3.connect(DATA / "state.sqlite") as conn:
+        return conn.execute("SELECT value FROM settings WHERE key='image'").fetchone()[0]
+
+
+def verify_installed_image(descriptor):
+    image = (BASE / "active" / "image.id").read_text().strip()
+    assert image in (descriptor["id"], descriptor["manifest_id"]), image
+    driver_status = dict(json.loads(docker("info", "--format", "{{json .DriverStatus}}").stdout) or [])
+    expected = descriptor["manifest_id"] if driver_status.get("driver-type") == "io.containerd.snapshotter.v1" else descriptor["id"]
+    assert image == expected, image
+    assert docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip() == image
+    assert registered_image() == image
+    return image
+
+
+def verify_upgrade_interlocks(upgrade, box):
+    from agybox.journal import record_intent
+    from agybox.locking import admission_lock, box_locks
+    from agybox.model import new_id
+    from agybox.state import State
+    from agybox.supervisor import unit, validate_request
+
+    original = active()
+    # The installer must refuse a still-active service even before that
+    # service acquires a shared lifetime lock. This synthetic unit has no
+    # operation row, so the systemd check is tested independently.
+    name = unit(new_id())
+    command("/usr/bin/systemd-run", "--unit=" + name, "--property=Type=exec",
+            "--property=KillMode=control-group", "/usr/bin/sleep", "120")
+    try:
+        refused = install(upgrade, check=False)
+        assert refused.returncode and "operation service is active" in refused.stderr
+        assert active() == original and not (BASE / "releases" / upgrade.name.removeprefix("agy-box-")).exists()
+    finally:
+        command("/usr/bin/systemctl", "stop", name)
+    # A real durable typed launch intent with no launched worker must also
+    # block activation. Reconcile through the installed older release.
+    verb, boxes, parameters = validate_request({"command": "stop", "parameters": {"box": box}})
+    with State.open(DATA) as state, box_locks(DATA / "locks", boxes), admission_lock(DATA / "locks"), state.transaction():
+        operation = record_intent(state, verb, boxes, {"worker_request": {
+            "version": 1, "command": verb, "parameters": parameters}})
+    refused = install(upgrade, check=False)
+    assert refused.returncode and "Recover outstanding operations" in refused.stderr
+    assert active() == original and not (BASE / "releases" / upgrade.name.removeprefix("agy-box-")).exists()
+    helper("startup")
+    assert helper("operation-status", operation)["status"] == "rolled_back"
+    assert helper("status")["pending_operations"] == 0
+    print("PASS: actual installer refuses active service and unresolved launch intent; installed release reconciles", flush=True)
 
 
 def active():
@@ -290,9 +420,8 @@ def main():
     assert not BASE.exists()
     assert not Path("/usr/bin/docker").exists(), "Expected a fresh disposable guest"
     initial, = (SOURCES / "initial").glob("agy-box-*")
-    # Test release-only upgrade independently of image identity; both
-    # releases use the exact tested image. Rebuild tests exercise the box
-    # generation change. Do not compile a second image inside the guest.
+    # Derive a guest-only synthetic upgrade from the exact candidate layers.
+    # The published candidate remains the unchanged original tested archive.
     version = hashlib.sha256(("ci-upgrade-" + initial.name).encode()).hexdigest()[:40]
     upgrade = SOURCES / "upgrade" / ("agy-box-" + version)
     assert initial != upgrade and initial.name != upgrade.name
@@ -310,30 +439,20 @@ def main():
         Path("/").chmod(0o755)
         assert Path("/").stat().st_mode & 0o7777 == 0o755
         print("Prepared trusted root directory only inside disposable Fedora guest", flush=True)
-    import shutil
-    shutil.copytree(initial, upgrade, ignore=shutil.ignore_patterns("box-image.tar.gz"))
-    os.link(initial / "box-image.tar.gz", upgrade / "box-image.tar.gz")
-    manifest = json.loads((upgrade / "release.json").read_text())
-    manifest["version"] = version
-    (upgrade / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    manifest = json.loads((initial / "release.json").read_text())
     install(initial)
     assert active() == "releases/" + initial.name.removeprefix("agy-box-")
     assert RULE.stat().st_mode & 0o777 == 0o440
     assert "docker" not in command("/usr/bin/id", "-nG", OWNER).stdout.split()
     helper("startup")
-    image = (BASE / "active" / "image.id").read_text().strip()
-    descriptor = manifest["image"]
-    assert image in (descriptor["id"], descriptor["manifest_id"]), image
-    driver_status = dict(json.loads(docker("info", "--format", "{{json .DriverStatus}}").stdout) or [])
-    if driver_status.get("driver-type") == "io.containerd.snapshotter.v1":
-        assert image == descriptor["manifest_id"], image
-    else:
-        assert image == descriptor["id"], image
-    assert (BASE / "active" / "image.id").read_text().strip() == image
-    assert docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip() == image
+    image = verify_installed_image(manifest["image"])
     print("PASS: installed exact CI-tested image with native image-store identity", flush=True)
-    a, b, registered_image = runtime_test()
-    assert registered_image == image
+    a, b, runtime_image = runtime_test()
+    assert runtime_image == image
+    print("Preparing guest-only distinct-image upgrade fixture", flush=True)
+    upgraded = make_upgrade_fixture(initial, upgrade, version)
+    for candidate_id in (upgraded["image"]["id"], upgraded["image"]["manifest_id"]):
+        assert docker("image", "inspect", candidate_id, check=False).returncode != 0
     lock = BASE / "upgrade.lock"
     inode = lock.stat().st_ino
     before = state_data()
@@ -355,6 +474,7 @@ def main():
         assert denied.get("code") == "UPDATE_BUSY", denied
     assert active() == "releases/" + initial.name.removeprefix("agy-box-")
     print("PASS: shared/exclusive lifetime races refuse without changing code", flush=True)
+    verify_upgrade_interlocks(upgrade, a)
 
     install(initial)
     helper("startup")
@@ -363,12 +483,18 @@ def main():
     assert active() == "releases/" + upgrade.name.removeprefix("agy-box-")
     assert os.readlink(BASE / "previous") == "releases/" + initial.name.removeprefix("agy-box-")
     helper("startup")
+    new_image = verify_installed_image(upgraded["image"])
+    assert new_image != image
+    assert docker("image", "inspect", "--format", '{{index .Config.Labels "io.agy-box.ci-upgrade-fixture"}}', new_image).stdout.strip() == version
+    assert docker("image", "inspect", "--format", "{{json .RootFS.Layers}}", new_image).stdout == docker("image", "inspect", "--format", "{{json .RootFS.Layers}}", image).stdout
     assert state_data() == before and digest(secret) == secret_digest
     assert digest(DATA / "boxes" / a / "workspace/nested/fixture.txt") == data_digest
+    print("PASS: distinct immutable image loaded and registered; original box generations/data retained", flush=True)
     install(upgrade, "--rollback")
     helper("startup")
     assert active() == "releases/" + initial.name.removeprefix("agy-box-")
-    assert state_data() == before
+    assert verify_installed_image(manifest["image"]) == image
+    assert state_data() == before and digest(secret) == secret_digest
     assert lock.stat().st_ino == inode
 
     report = helper("doctor")
