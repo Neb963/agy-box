@@ -237,6 +237,20 @@ def main():
     initial, = (SOURCES / "initial").glob("agy-box-*")
     upgrade, = (SOURCES / "upgrade").glob("agy-box-*")
     assert initial != upgrade and initial.name != upgrade.name
+    # The signed Fedora Cloud 43-1.6 image actually presents / as 0775
+    # (run 46647449597). Prove production rejects that writable ancestor
+    # without changing application files, then harden this disposable guest.
+    # No production installer or owner host changes system permissions.
+    root = Path("/").stat()
+    if root.st_mode & 0o022:
+        assert (root.st_uid, root.st_gid, root.st_mode & 0o7777) == (0, 0, 0o775), root
+        refused = install(initial, check=False)
+        assert refused.returncode and "Untrusted system path: / (uid=0, gid=0, mode=0775)" in refused.stderr, refused.stderr
+        assert not BASE.exists() and not RULE.exists() and not Path("/usr/bin/docker").exists()
+        print("PASS: production preflight rejected group-writable cloud root before setup", flush=True)
+        Path("/").chmod(0o755)
+        assert Path("/").stat().st_mode & 0o7777 == 0o755
+        print("Prepared trusted root directory only inside disposable Fedora guest", flush=True)
     manifest = json.loads((upgrade / "release.json").read_text())
     recipe = upgrade / "Dockerfile"
     recipe.write_text(recipe.read_text() + '\nLABEL io.agy-box.ci-revision="synthetic-upgrade"\n')

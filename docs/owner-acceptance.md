@@ -33,7 +33,7 @@ findmnt -T /var/lib/agy-box -o TARGET,SOURCE,FSTYPE,OPTIONS
 /opt/agy-box/agy-box doctor
 ```
 
-Keep the diagnostic output local. Verify the actual storage layout, compatibility of the existing Docker daemon, and unchanged host VPN/default routes and unrelated containers. Do not weaken SELinux, modify daemon settings, add the owner to the Docker group, or bypass an installer rejection.
+Keep the diagnostic output local. Verify the actual storage layout, compatibility of the existing Docker daemon, and unchanged host VPN/default routes and unrelated containers. Do not weaken SELinux, modify daemon settings, add the owner to the Docker group, or bypass an installer rejection. The installer requires root-owned system ancestor directories without group/other write permission. If it rejects a path, review its reported ownership and mode with your host administrator; the installer does not change system ancestor permissions. The disposable Cloud CI fixture needed its own root directory hardened, which is not evidence about your KDE host.
 
 ## 2. Exercise authorized networking and identity
 

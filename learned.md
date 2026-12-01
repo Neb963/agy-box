@@ -31,3 +31,5 @@ Record concrete mistakes, blockers and reproducible lessons here as they arise. 
 
 - A passing synthetic login or GUI primitive test cannot establish the provider's native authorization, actual resume behavior, or clean supported-host installation. Bind release candidates to all applicable exact-commit jobs and package a separate owner acceptance procedure.
 - For native conversation and credential retention, retire a complete protected backup group only when a newer verified group covers the older primary targets. Partial groups remain protected rather than destroying rollback data.
+
+- Fedora Cloud 43-1.6's actual / mode was 0775 in run 46647449597; owner/group were both 0. The earlier group-ownership hypothesis did not explain this failure. Preserve production rejection of writable system ancestors; assert no mutation before hardening only the disposable guest to the approved trust prerequisites. The owner's actual desktop root mode is not inferred from the cloud image.
