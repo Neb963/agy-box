@@ -48,11 +48,11 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
         from .browser import conversations
         return conversations(ROOT, state, value)
     if command == "agy-version" and value is not None:
-        from .agy_install import version
+        from .agy_install import observe_version
         from .locking import box_locks
         with box_locks(ROOT / "locks", [value]):
             state.require_box_idle(value)
-            return version(state.get_box(value))
+            return observe_version(state, state.get_box(value))
     if command == "history" and value is not None:
         from .fileops import history
         return history(ROOT, state, value)
@@ -123,6 +123,7 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
 
 def _box_view(state: State, box) -> dict:
     from .network_lifecycle import offline_record
+    from .agy_install import cached_version
     row = state.connection.execute("SELECT observed_utc,relay,status,observed_exit,observed_hostname FROM network_observations WHERE box_id=?", (box.id,)).fetchone()
     busy = state.connection.execute("SELECT o.status FROM operation_boxes b JOIN operations o ON o.id=b.operation_id WHERE b.box_id=? AND o.status IN ('intent','active','recovery_required') ORDER BY o.status='recovery_required' DESC LIMIT 1", (box.id,)).fetchone()
     try:
@@ -132,7 +133,8 @@ def _box_view(state: State, box) -> dict:
         runtime, error = "unknown", failure.code
     return {"box": asdict(box), "docker_state": runtime, "error": error, "busy": bool(busy),
             "operation_state": busy[0] if busy else None,
-            "offline": offline_record(state, box), "observation": dict(row) if row else None}
+            "offline": offline_record(state, box), "observation": dict(row) if row else None,
+            "agy_version": cached_version(state, box)}
 
 
 def main(argv: list[str]) -> int:

@@ -84,6 +84,7 @@ def files(data, state, identifier, path):
 
 
 def conversations(data, state, identifier):
+    from .agy_install import cached_version
     with box_locks(data / "locks", [box_id(identifier)]):
         state.require_box_idle(identifier)
         box = state.get_box(identifier)
@@ -94,5 +95,5 @@ def conversations(data, state, identifier):
         handoffs = {e["name"] for e in _entries(data, box, "handoffs", ()) if e["kind"] == "file" and e["name"].endswith(".md")}
         return {"box": identifier, "conversations": [
             {"id": v, "markdown": v in brains, "native": v in brains and v in databases,
-             "handoff": v + ".md" in handoffs, "title": None, "workspace": None, "version": None}
+             "handoff": v + ".md" in handoffs, "title": None, "workspace": None, "version": cached_version(state, box)}
             for v in sorted(brains | databases)], "handoffs": sorted(handoffs)}

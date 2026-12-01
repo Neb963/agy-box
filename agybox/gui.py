@@ -116,7 +116,7 @@ class TerminalView(Gtk.Box):
     def version(self, _):
         identifier = self.identifier
         self.window.request(lambda: self.window.transport("agy-version", identifier),
-                            lambda r: self.window.notice("AGY version: " + r["version"]))
+                            lambda r: self.window.notice(("Last observed AGY version: " if r.get("last_observed") else "AGY version: ") + r["version"]))
 
     def extra_shell(self, _):
         for n in range(1, 33):

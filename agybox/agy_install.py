@@ -1,6 +1,7 @@
 """Official CLI installation, confined to an explicitly selected verified box."""
 from __future__ import annotations
 
+import json
 import re
 
 from .auth import ensure_authentication
@@ -32,7 +33,42 @@ def version(box):
     except (ManagerError, UnicodeError):
         return {"version": "Unavailable"}
     match = VERSION.fullmatch(value)
-    return {"version": match.group(1) if match else "Unrecognized"}
+    return {"version": match.group(1) if match and len(match.group(1)) <= 128 else "Unrecognized"}
+
+
+def normalized_version(value):
+    if type(value) is not str or len(value) > 128:
+        return None
+    match = VERSION.fullmatch(value)
+    return value if match and match.group(1) == value else None
+
+
+def cached_version(state, box):
+    """Only last-observed version for the exact registered generation."""
+    row = state.connection.execute("SELECT value FROM settings WHERE key=?", ("agy-version:" + box.id,)).fetchone()
+    if row is not None and box.container:
+        try:
+            record = json.loads(row[0])
+            if record["container"] == box.container:
+                return normalized_version(record["version"])
+        except (ValueError, TypeError, KeyError):
+            pass
+    return None
+
+
+def observe_version(state, box):
+    if inspect_managed(box) != "running":
+        return {"version": cached_version(state, box) or "Unavailable", "last_observed": True}
+    result = version(box)
+    observed = normalized_version(result["version"])
+    with state.transaction():
+        if observed:
+            record = json.dumps({"container": box.container, "version": observed})
+            state.connection.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                     ("agy-version:" + box.id, record))
+        else:
+            state.connection.execute("DELETE FROM settings WHERE key=?", ("agy-version:" + box.id,))
+    return {**result, "last_observed": False}
 
 
 def install(root, state, identifier):
@@ -64,7 +100,7 @@ def install(root, state, identifier):
         if error.code in ("RUNTIME_TIMEOUT", "RUNTIME_OUTPUT_LIMIT"):
             raise ManagerError("INSTALL_UNCERTAIN", "Installation may still be running. Recover the box before retrying.") from None
         raise ManagerError("INSTALL_FAILED", "Native installation failed. Retain the box; check the installer in its terminal and retry. Do not remove updater locks automatically.") from None
-    result = version(box)
+    result = observe_version(state, box)
     if result["version"] in ("Unavailable", "Unrecognized"):
         raise ManagerError("INSTALL_VERSION", "Installer finished but the native version could not be verified; check the box terminal.")
     return result
