@@ -1,0 +1,150 @@
+"""Actual installed transient worker, parser and independent destination commits."""
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import time
+import unittest
+from unittest.mock import patch
+
+from agybox.lifecycle import provision_box
+from agybox.model import new_id
+from agybox.runtime import image_id, start_isolated, stop_container
+from agybox.state import State
+from agybox import supervisor as sup
+
+BASE = Path("/opt/agy-box")
+DATA = Path("/var/lib/agy-box")
+REPO = Path(__file__).resolve().parents[2]
+
+
+def command(*args, check=True, timeout=60):
+    return subprocess.run(args, check=check, capture_output=True, text=True, timeout=timeout)
+
+
+def docker(*args, check=True, timeout=60):
+    return command("/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
+                   *args, check=check, timeout=timeout)
+
+
+class WorkerIntegration(unittest.TestCase):
+    def setUp(self):
+        if (os.geteuid() != 0 or os.environ.get("GITHUB_ACTIONS") != "true"
+                or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
+            raise RuntimeError("Only the disposable hosted VM may install this fixture.")
+        if BASE.exists() or BASE.is_symlink() or DATA.exists() or DATA.is_symlink():
+            raise RuntimeError("Refusing to overwrite an existing installation.")
+        self.assertFalse(docker("ps", "-aq").stdout.strip())
+        self.image = image_id(os.environ["AGYBOX_CI_IMAGE"])
+        old = stat.S_IMODE(BASE.parent.stat().st_mode)
+        BASE.parent.chmod(0o755)
+        self.addCleanup(BASE.parent.chmod, old)
+        BASE.mkdir(mode=0o755)
+        self.addCleanup(shutil.rmtree, BASE)
+        DATA.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, DATA)
+        release = BASE / "releases" / "ci"
+        release.mkdir(parents=True, mode=0o755)
+        package = release / "agybox"
+        package.mkdir(mode=0o755)
+        for path in (REPO / "agybox").glob("*.py"):
+            shutil.copyfile(path, package / path.name)
+            (package / path.name).chmod(0o644)
+        (BASE / "active").symlink_to("releases/ci")
+        (BASE / "upgrade.lock").touch(mode=0o644)
+        (BASE / "upgrade.lock").chmod(0o644)
+        shutil.copyfile(REPO / "bin/agy-box-worker", BASE / "agy-box-worker")
+        (BASE / "agy-box-worker").chmod(0o700)
+        self.operations = []
+        self.boxes = []
+        self.addCleanup(self.cleanup_resources)
+        with State.open(DATA) as state, state.transaction():
+            state.connection.execute("INSERT INTO settings(key,value) VALUES('image',?)", (self.image,))
+
+    def cleanup_resources(self):
+        for operation in reversed(self.operations):
+            command("/usr/bin/systemctl", "stop", sup.unit(operation), check=False)
+            command("/usr/bin/systemctl", "reset-failed", sup.unit(operation), check=False)
+        for value in docker("ps", "-aq", "--no-trunc").stdout.split():
+            labels = json.loads(docker("inspect", "--format", "{{json .Config.Labels}}", value).stdout)
+            # Disposable empty-at-entry daemon; never remove an unrelated object.
+            if any(labels.get("io.agy-box.box-id") == box.id for box in self.boxes) or (
+                labels.get("io.agy-box.parser") == "true" and
+                labels.get("io.agy-box.operation-id") in self.operations
+            ):
+                docker("rm", "-f", value, check=False)
+        self.assertFalse(docker("ps", "-aq").stdout.strip())
+
+    def box(self, name):
+        with State.open(DATA) as state, patch("agybox.lifecycle.require_daemon_compatible"):
+            box = provision_box(DATA, state, name, "se-sto-wg-001", self.image, cpus=1)
+        self.boxes.append(box)
+        return box
+
+    def exec(self, box, *args):
+        return docker("exec", "--user", "1000:1000", box.container, *args).stdout
+
+    def root(self, box):
+        return DATA / "boxes" / box.id / "workspace"
+
+    def submit(self, name, p):
+        with State.open(DATA) as state:
+            operation = sup.submit_guarded(DATA, state, {"command": name, "parameters": p})
+        self.operations.append(operation)
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            with State.open(DATA) as state:
+                result = sup.status(state, operation)
+            if result["status"] in sup.TERMINAL and sup.quiescent(operation):
+                return result
+            if result["status"] == "recovery_required" and sup.quiescent(operation):
+                self.fail("Worker needs recovery: " + json.dumps(result))
+            time.sleep(.25)
+        with State.open(DATA) as state:
+            self.fail("Worker did not settle: " + json.dumps(sup.status(state, operation)))
+
+    def test_actual_worker_snapshot_conflict_and_retained_retry(self):
+        a, b, c = [self.box(name) for name in ("Source", "Conflict", "Empty")]
+        start_isolated(DATA, a)
+        self.exec(a, "mkdir", "/workspace/repo")
+        self.exec(a, "git", "-C", "/workspace/repo", "init")
+        self.exec(a, "git", "-C", "/workspace/repo", "config", "user.name", "Synthetic")
+        self.exec(a, "git", "-C", "/workspace/repo", "config", "user.email", "synthetic@example.invalid")
+        self.exec(a, "sh", "-c", "cd /workspace/repo && printf 'base\n' > tracked && printf 'ignored\n' > .gitignore")
+        self.exec(a, "git", "-C", "/workspace/repo", "add", ".")
+        self.exec(a, "git", "-C", "/workspace/repo", "commit", "-m", "synthetic")
+        self.exec(a, "sh", "-c", "cd /workspace/repo && printf 'staged\n' > tracked && git add tracked && printf 'working\n' > tracked && printf 'untracked\n' > loose && printf 'ignored-content\n' > ignored")
+        expected_status = self.exec(a, "git", "-C", "/workspace/repo", "status", "--porcelain=v1", "--ignored")
+        expected_head = self.exec(a, "git", "-C", "/workspace/repo", "rev-parse", "HEAD")
+        self.assertEqual(self.submit("stop", {"box": a.id})["status"], "committed")
+        (self.root(b) / "repo").mkdir(mode=0o755)
+        (self.root(b) / "repo" / "existing").write_text("old\n")
+        p = {"source": a.id, "scope": "repository", "paths": ["repo"],
+             "destinations": [b.id, c.id], "replace": [], "confirmed": True,
+             "leave_stopped": True}
+        result = self.submit("transfer", p)
+        self.assertEqual(result["status"], "committed", result)
+        self.assertEqual((self.root(b) / "repo" / "existing").read_text(), "old\n")
+        self.assertEqual((self.root(c) / "repo" / "tracked").read_text(), "working\n")
+        snapshot = result["id"]
+        # Retry the failed destination using the sealed snapshot, not the
+        # now changed source. Confirm original destination remains unchanged.
+        (self.root(a) / "repo" / "tracked").write_text("changed after snapshot\n")
+        retry = self.submit("transfer", {"snapshot": snapshot, "destinations": [b.id],
+                                          "replace": [b.id], "confirmed": True,
+                                          "leave_stopped": True})
+        self.assertEqual(retry["status"], "committed", retry)
+        self.assertEqual((self.root(b) / "repo" / "tracked").read_text(), "working\n")
+        for box in (b, c):
+            start_isolated(DATA, box)
+            self.assertEqual(self.exec(box, "git", "-C", "/workspace/repo", "status",
+                                       "--porcelain=v1", "--ignored"), expected_status)
+            self.assertEqual(self.exec(box, "git", "-C", "/workspace/repo", "rev-parse",
+                                       "HEAD"), expected_head)
+            self.assertEqual(self.exec(box, "git", "-C", "/workspace/repo", "show", ":tracked"), "staged\n")
+            stop_container(box)
+        with State.open(DATA) as state:
+            self.assertEqual(state.pending_count(), 0)
+        print("PASS: actual installed systemd worker, sealed Git snapshot, independent conflict and successful destination, retained retry, Git index/HEAD/untracked/ignored fidelity")
