@@ -39,7 +39,7 @@ mkdir -m 0700 gnupg
 gpg --batch --homedir "$tmp/gnupg" --import fedora.gpg >/dev/null 2>&1
 gpg --batch --homedir "$tmp/gnupg" --export "$fingerprint" > fedora43.gpg
 test -s fedora43.gpg
-gpg --batch --show-keys --with-colons fedora43.gpg | grep -q "$fingerprint"
+gpg --batch --homedir "$tmp/gnupg" --show-keys --with-colons fedora43.gpg | grep -q "$fingerprint"
 for origin in \
   https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/x86_64/images \
   https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/43/Cloud/x86_64/images; do
@@ -52,6 +52,7 @@ done
 test -s "$checks" && test -s "$image"
 gpgv --keyring "$tmp/fedora43.gpg" --output verified-checksums "$checks"
 sha256sum --check --ignore-missing verified-checksums
+sha256sum "$image"
 # Only a verified image is opened by QEMU. Expand its virtual capacity
 # and attach a separate empty disk for actual Btrfs tests.
 qemu-img resize "$image" 12G
@@ -63,14 +64,30 @@ ssh-keygen -q -t ed25519 -N '' -f "$tmp/guest-key"
 } > user-data
 printf 'instance-id: agybox-fedora-ci\nlocal-hostname: agybox-fedora-ci\n' > meta-data
 cloud-localds seed.iso user-data meta-data
-qemu-system-x86_64 -enable-kvm -cpu host -machine q35 -m 3072 -smp 2 \
-  -drive "file=$image,if=virtio,format=qcow2" \
-  -drive file=seed.iso,if=virtio,format=raw,readonly=on \
-  -drive file=btrfs.raw,if=virtio,format=raw \
-  -netdev user,id=net,hostfwd=tcp:127.0.0.1:22222-:22 \
-  -device virtio-net-pci,netdev=net -display none -serial file:serial.log \
-  -no-reboot >qemu.log 2>&1 &
-pid=$!
+launch_guest() {
+  qemu-system-x86_64 "$@" -machine q35 -m 3072 -smp 2 \
+    -drive "file=$image,if=virtio,format=qcow2" \
+    -drive file=seed.iso,if=virtio,format=raw,readonly=on \
+    -drive file=btrfs.raw,if=virtio,format=raw \
+    -netdev user,id=net,hostfwd=tcp:127.0.0.1:22222-:22 \
+    -device virtio-net-pci,netdev=net -display none -serial file:serial.log \
+    -no-reboot >qemu.log 2>&1 &
+  pid=$!
+}
+# A successful KVM_CREATE_VM ioctl does not prove QEMU can create vCPUs.
+# If the runner rejects QEMU KVM initialization, try a real emulated
+# guest instead of changing host MAC/security or mislabeling a container.
+stat -c 'KVM uid=%u gid=%g mode=%a' /dev/kvm
+launch_guest -accel kvm -cpu host
+sleep 3
+if ! kill -0 "$pid" 2>/dev/null; then
+  wait "$pid" || :
+  pid=
+  tail -10 qemu.log
+  grep -q 'failed to initialize kvm' qemu.log
+  echo "KVM unavailable to QEMU; trying actual TCG guest"
+  launch_guest -accel tcg,thread=multi -cpu max
+fi
 ssh_guest() {
   ssh -q -T -i "$tmp/guest-key" -p 22222 -o BatchMode=yes \
     -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
@@ -78,12 +95,12 @@ ssh_guest() {
     fedora@127.0.0.1 "$@"
 }
 ready=
-for attempt in $(seq 1 90); do
+for attempt in $(seq 1 150); do
   kill -0 "$pid" || { echo "Fedora VM exited before SSH became ready" >&2; tail -20 qemu.log; exit 1; }
   if ssh_guest true; then ready=1; break; fi
   sleep 2
 done
-test -n "$ready" || { echo "Fedora VM SSH readiness timed out" >&2; exit 1; }
+test -n "$ready" || { echo "Fedora VM SSH readiness timed out" >&2; tail -10 qemu.log; exit 1; }
 ssh_guest 'sudo -n bash -s' <<'GUEST'
 set -euo pipefail
 . /etc/os-release
