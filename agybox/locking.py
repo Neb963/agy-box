@@ -81,7 +81,7 @@ def box_locks(directory: Path, ids: list[str]) -> Iterator[None]:
     ordered = sorted(set(box_id(value) for value in ids))
     key = (os.getpid(), directory)
     previous = getattr(_held, "boxes", None)
-    if previous is not None and previous[0] == key:
+    if previous is not None and previous[0] == key and getattr(_held, "borrow", False):
         if not set(ordered).issubset(previous[1]):
             raise ManagerError("LOCK_SCOPE", "Nested operation cannot expand its box lock scope.")
         yield
@@ -94,6 +94,18 @@ def box_locks(directory: Path, ids: list[str]) -> Iterator[None]:
             yield
         finally:
             _held.boxes = previous
+
+
+@contextmanager
+def worker_lock_scope(directory: Path, ids: list[str]) -> Iterator[None]:
+    """Only a supervising worker may borrow its already-held lock subset."""
+    with box_locks(directory, ids):
+        prior = getattr(_held, "borrow", False)
+        _held.borrow = True
+        try:
+            yield
+        finally:
+            _held.borrow = prior
 
 
 @contextmanager

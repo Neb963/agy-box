@@ -202,7 +202,7 @@ def provision(data: Path, state: State, destination: str) -> str:
         raise ManagerError("CREDENTIAL_MISSING", "Configure the shared GitHub identity first.")
     with box_locks(data / "locks", [destination]):
         box = state.get_box(destination)
-        return provision_locked(data, state, box, profile, label=_mount_label(box))
+        return provision_locked(data, state, box, profile, label=_mount_label(box) or None)
 
 
 def pending(state: State) -> list[str]:

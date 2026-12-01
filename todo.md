@@ -48,7 +48,7 @@ Earlier failed PTY runs and the root cause are retained in `docs/p0-compatibilit
 
 The requested path is absent; nearest ancestor is Btrfs. Final mount/rename domain, Docker compatibility, package installation, enforcing SELinux labels and Fedora desktop behavior still require actual verification. No owner-host mutation was performed. Ubuntu CI is generic evidence, not Fedora validation.
 
-- [ ] P5b: Added durable parent worker requests, scoped child journals, fixed root-only worker launcher, systemd submission and conservative reconciliation. Verify real transient unit/cgroup lifecycle, helper dispatch and worker crash tests; extend lifecycle recovery, transfer orchestration, and installer integration. This is not yet a release-ready supervisor.
+- [ ] P5b: Added durable parent worker requests, scoped child journals, fixed root-only worker launcher, systemd submission and conservative reconciliation. Static run 46549839665 failed because general lock reentrancy broke the existing independent-acquisition contract. Restricted borrowing to explicit worker scopes; verify real transient unit/cgroup lifecycle, helper dispatch and worker crash tests; extend lifecycle recovery, transfer orchestration, and installer integration. This is not yet a release-ready supervisor.
 - [x] P3a/P5a/P3b integration: [46549243961](https://github.com/Neb963/agy-box/actions/runs/46549243961), all applicable jobs passed; storage job 142308046956 passed 17 actual storage/transaction/credential tests including SIGKILL boundaries. Credential worker distribution remains incomplete.
 
 ## Deferred live acceptance, not current implementation blockers

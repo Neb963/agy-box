@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 from .errors import ManagerError
-from .locking import box_locks
+from .locking import worker_lock_scope
 from .model import box_id
 from .state import State
 from . import supervisor as sup
@@ -51,7 +51,7 @@ def run(data: Path, state: State, operation: str) -> None:
     row, _, command, boxes, parameters = sup._row(state, operation)
     if row["status"] != "intent":
         raise ManagerError("JOURNAL_INVALID", "Only a new intent can start a worker.")
-    with box_locks(data / "locks", boxes):
+    with worker_lock_scope(data / "locks", boxes):
         row, _, _, _, _ = sup._row(state, operation)
         if row["status"] != "intent":
             raise ManagerError("JOURNAL_INVALID", "Worker intent changed before execution.")
