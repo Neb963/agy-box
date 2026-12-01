@@ -234,10 +234,10 @@ def _create(root: Path, state: State, box: Box, image: str, *, retry: bool,
 
 
 def provision_box(root: Path, state: State, name: str, relay: str, image: str,
-                  *, cpus: int, memory_mib: int = 2048, identifier: str | None = None,
+                  *, cpus: int, memory_mib: int = 2048, mtu: int = 1280, identifier: str | None = None,
                   boundary: Callable[[str], None] = lambda _: None) -> Box:
     require_daemon_compatible()
-    box = Box(new_id() if identifier is None else box_id(identifier), name, relay, memory_mib=memory_mib, cpus=cpus)
+    box = Box(new_id() if identifier is None else box_id(identifier), name, relay, memory_mib=memory_mib, cpus=cpus, mtu=mtu)
     with box_locks(root / "locks", [box.id]):
         if registered_presence(box) != "absent":
             raise ManagerError("RECOVERY_REQUIRED", "Unexpected existing box runtime.")

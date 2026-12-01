@@ -26,6 +26,9 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
     from . import credentials, lifecycle, network_lifecycle as network
     from .relay import catalog_status
     from .resolver import _mount_label
+    if command == "configure-box":
+        from .limits import configure
+        return configure(data, state, p)
     if command == "purge-backup":
         from .backups import purge
         return purge(data, state, p)
@@ -42,7 +45,7 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
         if command == "create":
             catalog_status(data).catalog.require_active(p["relay"])
             box = lifecycle.provision_box(data, state, p["name"], p["relay"], image(state),
-                                          cpus=p["cpus"], memory_mib=p["memory_mib"], identifier=p["box"])
+                                          cpus=p["cpus"], memory_mib=p["memory_mib"], mtu=p["mtu"], identifier=p["box"])
         else:
             catalog_status(data).catalog.require_active(state.get_box(p["box"]).relay)
             box = lifecycle.retry_provision(data, state, p["box"], image(state))

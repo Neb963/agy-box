@@ -32,6 +32,10 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
     command, p = raw["command"], raw["parameters"]
     if type(command) is not str or type(p) is not dict:
         raise ManagerError("INVALID_ARGUMENT", "Invalid worker request.")
+    if command == "configure-box":
+        from .limits import validate
+        boxes, parameters = validate(p)
+        return command, boxes, parameters
     if command == "purge-backup":
         from .backups import validate
         boxes, parameters = validate(p)
@@ -52,11 +56,12 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
         expected = {"name", "relay", "memory_mib", "cpus"}
         if not initial:
             expected.add("box")
-        if set(p) != expected:
+        if set(p) not in (expected, expected | {"mtu"}):
             raise ManagerError("INVALID_ARGUMENT", "Invalid create parameters.")
         identifier = new_id() if initial else box_id(p["box"])
-        Box(identifier, p["name"], p["relay"], memory_mib=p["memory_mib"], cpus=p["cpus"])
-        return command, [identifier], dict(p, box=identifier)
+        mtu = p.get("mtu", 1280)
+        Box(identifier, p["name"], p["relay"], memory_mib=p["memory_mib"], cpus=p["cpus"], mtu=mtu)
+        return command, [identifier], dict(p, box=identifier, mtu=mtu)
     if command == "install-agy":
         if set(p) != {"box", "confirmed"} or p["confirmed"] is not True:
             raise ManagerError("CONFIRM_INSTALL", "Approve the official AGY installation or update.")
@@ -269,6 +274,9 @@ def recover(data: Path, state: State, operation: str) -> dict:
                                     _store_observation(state, state.get_box(value), Observation("Offline"))
                             with state.transaction():
                                 transition(state, child["id"], "rolled_back")
+                        elif child["kind"] == "configure-box":
+                            from .limits import recover as recover_limits
+                            recover_limits(data, state, child["id"])
                         elif child["kind"] == "purge-backup":
                             from .backups import recover as recover_purge
                             recover_purge(data, state, child["id"])
@@ -296,7 +304,7 @@ def recover(data: Path, state: State, operation: str) -> dict:
                     # A durable deletion retirement may have completed during
                     # recovery. Do not report that removed registration as
                     # rolled back, and retain the child outcome evidence.
-                    retired = any(c["kind"] in ("delete", "rebuild", "purge-backup") and c["status"] == "committed" for c in settled)
+                    retired = any(c["kind"] in ("delete", "rebuild", "purge-backup", "configure-box") and c["status"] == "committed" for c in settled)
                     published = any(c["status"] == "committed" and (
                         c["kind"] == "provision-github" or
                         "filesystem" in json.loads(c["payload_json"] or "{}")) for c in settled)
