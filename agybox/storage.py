@@ -380,16 +380,29 @@ def read_fixed_file(root: Root, parts: Parts, *, limit: int, uid: int | None = N
                     private: bool = False) -> bytes:
     """Bounded bytes only; no host-root parsing of untrusted file contents."""
     with root.parent(parts) as (parent, name):
+        inspect_fd = os.open(name, ENTRY_FLAGS, dir_fd=parent)
         try:
-            fd = os.open(name, READ_FLAGS, dir_fd=parent)
-        except OSError:
-            raise _reject(parts, "Selected fixed file cannot be opened safely") from None
-        with os.fdopen(fd, "rb") as stream:
-            info = root.verify(stream.fileno(), parts)
-            if (not stat.S_ISREG(info.st_mode) or info.st_size > limit or info.st_nlink != 1
-                    or (uid is not None and info.st_uid != uid)
-                    or (private and stat.S_IMODE(info.st_mode) != 0o600)):
+            expected = root.verify(inspect_fd, parts)
+            if (not stat.S_ISREG(expected.st_mode) or expected.st_size > limit or expected.st_nlink != 1
+                    or (uid is not None and expected.st_uid != uid)
+                    or (private and stat.S_IMODE(expected.st_mode) != 0o600)):
                 raise _reject(parts, "Selected fixed file has unsupported type, ownership, mode or size")
+            try:
+                fd = os.open(name, READ_FLAGS, dir_fd=parent)
+            except OSError:
+                raise _reject(parts, "Selected fixed file cannot be opened safely") from None
+            try:
+                info = root.verify(fd, parts)
+                if (Identity.from_stat(info) != Identity.from_stat(expected)
+                        or (info.st_size, info.st_mode, info.st_uid, info.st_nlink, info.st_ctime_ns)
+                        != (expected.st_size, expected.st_mode, expected.st_uid, expected.st_nlink, expected.st_ctime_ns)):
+                    raise _reject(parts, "Selected fixed file changed before read")
+            except BaseException:
+                os.close(fd)
+                raise
+        finally:
+            os.close(inspect_fd)
+        with os.fdopen(fd, "rb") as stream:
             data = stream.read(limit + 1)
             after = os.fstat(stream.fileno())
             if (len(data) > limit or (info.st_size, info.st_mtime_ns, info.st_ctime_ns)

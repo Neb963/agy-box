@@ -265,7 +265,13 @@ class NetworkIntegration(unittest.TestCase):
                 raise
         with patch("agybox.netns._run", side_effect=trace):
             with pin_namespace(self.box, new_id(), record) as ns:
-                digest = configure_tunnel(ns, device, relay, PORT)
+                try:
+                    digest = configure_tunnel(ns, device, relay, PORT)
+                except Exception:
+                    print("Synthetic host link:", [link for link in netns.host_links()
+                                                   if link.get("ifname") == ns.interface], flush=True)
+                    print("Synthetic box links:", namespace_links(ns), flush=True)
+                    raise
                 self.assertEqual({link["ifname"] for link in namespace_links(ns)}, {"lo", ns.interface})
                 result = self.get(PUBLIC_SERVICE)
                 self.assertGreater(len(result.stdout), PAYLOAD_SIZE)

@@ -344,7 +344,16 @@ def configure_tunnel(namespace: Namespace, device: Device, relay: Relay, port: i
     # Firewall must precede interface/default route activation.
     digest = apply_firewall(namespace, device, host_addresses() if hosts is None else hosts, fresh=True)
     disable_ipv6(namespace)
-    _run([IP, "link", "add", "name", namespace.interface, "alias", namespace.alias, "type", "wireguard"])
+    _run([IP, "link", "add", "name", namespace.interface, "type", "wireguard"])
+    # Some iproute2 versions do not apply alias during link creation.
+    # Only this successful creation branch may label an untagged link.
+    # Recovery never adopts an untagged interface, even with the expected name.
+    created = [link for link in host_links() if link.get("ifname") == namespace.interface]
+    if (len(created) != 1 or created[0].get("linkinfo", {}).get("info_kind") != "wireguard"
+            or created[0].get("ifalias") not in (None, "", namespace.alias)
+            or "UP" in created[0].get("flags", [])):
+        raise ManagerError("NETWORK_COLLISION", "New interface identity is uncertain; reconcile.")
+    _run([IP, "link", "set", "dev", namespace.interface, "alias", namespace.alias])
     if _owned_link(namespace, host_links()) is None:
         raise ManagerError("NETWORK_UNSAFE", "Cannot verify created host interface.")
     # ip accepts a verified named handle, not an FD interpreted as a PID.
