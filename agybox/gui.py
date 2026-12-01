@@ -239,6 +239,8 @@ class Window(Gtk.ApplicationWindow):
         self.add(layout)
         self.message = label("Loading managed boxes…")
         layout.pack_start(self.message, False, False, 0)
+        self.log_warning = label("")
+        layout.pack_start(self.log_warning, False, False, 0)
         split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         split.set_position(235)
         layout.pack_start(split, True, True, 0)
@@ -422,6 +424,8 @@ class Window(Gtk.ApplicationWindow):
         old_signature = [(k, v["box"]["name"], self.state_text(v)) for k, v in self.rows.items()]
         self.rows = new
         self.operations = operations
+        warnings = [o for o in operations if (o.get("result") or {}).get("logging_warning")]
+        self.log_warning.set_text("Warning: local logging failed for a recorded operation. Recovery evidence is kept separately; inspect Diagnostics." if warnings else "")
         if signature != old_signature:
             # Rebuilding the sidebar must not generate actions against a
             # different box; only UUIDs, never row positions, are used.
@@ -635,6 +639,30 @@ class Window(Gtk.ApplicationWindow):
                 self.request(lambda: self.transport(command, value), lambda _: self.refresh())
         button("Cancel before commit", lambda _: selected("cancel"), controls)
         button("Retry recovery", lambda _: selected("recover"), controls)
+        def details(_):
+            model, it = view.get_selection().get_selected()
+            if it is None:
+                return
+            record = next((o for o in self.operations if o["id"] == model[it][0]), None)
+            if record is None:
+                return
+            result = record.get("result") or {}
+            from .errors import operation_failure
+            code = result.get("code")
+            text = ""
+            if code:
+                observed, action = operation_failure(code)
+                text = code + "\n" + observed + "\n" + action + "\n\n"
+            d = Gtk.Dialog(title="Operation details", transient_for=self, modal=True)
+            d.set_default_size(760, 440)
+            d.add_button("Close", Gtk.ResponseType.CLOSE)
+            detail = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+            detail.get_buffer().set_text(text + json.dumps(record, indent=2, ensure_ascii=True))
+            d.get_content_area().pack_start(scroll(detail), True, True, 0)
+            d.show_all()
+            d.run()
+            d.destroy()
+        button("Details…", details, controls)
         def retry_snapshot(_):
             model, it = view.get_selection().get_selected()
             if it is None:
