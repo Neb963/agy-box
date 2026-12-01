@@ -21,7 +21,7 @@ MAX_BYTES = 10 * 1024**2
 KEEP = 5
 _CONTEXT = ContextVar("diagnostic_context", default=None)
 _COMPONENTS = {"helper", "worker", "docker", "network"}
-_EVENTS = {"command", "operation", "subprocess", "terminal-attach"}
+_EVENTS = {"command", "operation", "subprocess", "terminal-launch", "terminal-exit"}
 _OUTCOMES = {"success", "failed", "committed", "rolled_back", "recovery_required"}
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}", re.ASCII)
 _UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)", re.ASCII)

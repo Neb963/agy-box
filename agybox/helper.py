@@ -152,7 +152,7 @@ def _terminal_entry(args, *, native=None):
                 require_ready(state)
                 return attach(ROOT, state, args, native=native)
         except ManagerError as error:
-            emit("helper", "terminal-attach", "failed", started=started, code=error.code)
+            emit("helper", "terminal-launch", "failed", started=started, code=error.code)
             raise
 
 

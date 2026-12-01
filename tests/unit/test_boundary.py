@@ -7,12 +7,13 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
 from agybox.errors import ManagerError
 from agybox.helper import dispatch, parse
-from agybox.locking import admission_lock, box_locks, lock_file
+from agybox.locking import admission_lock, box_locks, idle_box_lock, lock_file
 from agybox.model import Box, box_id, container_id, new_id
 from agybox.runtime import BOX_LABEL, MANAGED_LABEL, inspect_managed
 from agybox.state import State
@@ -98,6 +99,29 @@ class StateTests(unittest.TestCase):
             self.assertEqual(state.boxes(), [box])
             self.assertEqual(dispatch(state, "box-status", box.id)["docker_state"], "unprovisioned")
 
+    def test_actual_state_open_waits_for_short_schema_lock(self):
+        with State.open(self.root):
+            pass
+        started, opened = Event(), Event()
+        failures = []
+        def read_state():
+            try:
+                started.set()
+                with State.open(self.root) as state:
+                    self.assertEqual(state.pending_count(), 0)
+                    opened.set()
+            except Exception as error:
+                failures.append(error)
+        with admission_lock(self.root / "locks"):
+            thread = Thread(target=read_state)
+            thread.start()
+            self.assertTrue(started.wait(2))
+            self.assertFalse(opened.wait(0.15))
+        thread.join(6)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(failures, failures)
+        self.assertTrue(opened.is_set())
+
     def test_transactions_rollback(self):
         with State.open(self.root) as state:
             with self.assertRaises(RuntimeError):
@@ -118,11 +142,21 @@ class StateTests(unittest.TestCase):
                 state.connection.execute("INSERT INTO operation_boxes VALUES (?, ?)", (operation, box.id))
             self.assertEqual(state.pending_count(), 1)
             self.assert_code("JOURNAL_INCOMPATIBLE", state.require_mutation_safe)
+            with self.assertRaises(ManagerError) as error:
+                with idle_box_lock(self.root / "locks", state, box.id):
+                    self.fail("incompatible journal bypassed")
+            self.assertEqual(error.exception.code, "JOURNAL_INCOMPATIBLE")
             state.connection.execute("UPDATE operations SET journal_version=1 WHERE id=?", (operation,))
             self.assert_code("RECOVERY_REQUIRED", state.require_box_idle, box.id)
+            with self.assertRaises(ManagerError) as error:
+                with idle_box_lock(self.root / "locks", state, box.id):
+                    self.fail("pending durable operation bypassed")
+            self.assertEqual(error.exception.code, "RECOVERY_REQUIRED")
             state.require_box_idle(new_id())
             state.connection.execute("UPDATE operations SET status='failed' WHERE id=?", (operation,))
             state.require_box_idle(box.id)
+            with idle_box_lock(self.root / "locks", state, box.id):
+                self.assertEqual(state.get_box(box.id), box)
 
     def test_unknown_schema_rejected_without_reinitialization(self):
         with State.open(self.root) as state:

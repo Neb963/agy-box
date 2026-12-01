@@ -86,13 +86,17 @@ def attach(root: Path, state: State, args: list[str], *, native: str | None = No
             process = subprocess.Popen(command, env=SAFE_ENV, cwd="/", close_fds=True)
         except OSError:
             raise ManagerError("TERMINAL_FAILED", "Could not start the box terminal.") from None
-    emit("helper", "terminal-attach", "success", started=started)
+    emit("helper", "terminal-launch", "success", started=started)
     # Do not hold the box lock for the session lifetime: stop and transfer
     # must remain available. The stable helper's lifetime lock remains held.
     try:
-        return process.wait()
-    except KeyboardInterrupt:
-        return process.wait()
+        try:
+            result = process.wait()
+        except KeyboardInterrupt:
+            result = process.wait()
+        emit("helper", "terminal-exit", "success" if result == 0 else "failed",
+             started=started, exit_status=result)
+        return result
     finally:
         if process.poll() is None:
             process.terminate()
