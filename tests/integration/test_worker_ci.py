@@ -42,6 +42,7 @@ class WorkerIntegration(unittest.TestCase):
         BASE.parent.chmod(0o755)
         self.addCleanup(BASE.parent.chmod, old)
         BASE.mkdir(mode=0o755)
+        BASE.chmod(0o755)
         self.addCleanup(shutil.rmtree, BASE)
         DATA.mkdir(mode=0o700)
         self.addCleanup(shutil.rmtree, DATA)
@@ -57,6 +58,8 @@ class WorkerIntegration(unittest.TestCase):
         (BASE / "upgrade.lock").chmod(0o644)
         shutil.copyfile(REPO / "bin/agy-box-worker", BASE / "agy-box-worker")
         (BASE / "agy-box-worker").chmod(0o700)
+        probe = command(str(BASE / "agy-box-worker"), check=False)
+        self.assertEqual(probe.returncode, 2, probe.stderr)
         self.operations = []
         self.boxes = []
         self.addCleanup(self.cleanup_resources)
@@ -102,8 +105,12 @@ class WorkerIntegration(unittest.TestCase):
             if result["status"] == "recovery_required" and sup.quiescent(operation):
                 self.fail("Worker needs recovery: " + json.dumps(result))
             time.sleep(.25)
+        observation = command("/usr/bin/systemctl", "show", sup.unit(operation),
+                              "--property=LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,ControlGroup",
+                              check=False)
         with State.open(DATA) as state:
-            self.fail("Worker did not settle: " + json.dumps(sup.status(state, operation)))
+            self.fail("Worker did not settle: " + json.dumps(sup.status(state, operation))
+                      + "\n" + observation.stdout + observation.stderr)
 
     def test_actual_worker_snapshot_conflict_and_retained_retry(self):
         a, b, c = [self.box(name) for name in ("Source", "Conflict", "Empty")]
