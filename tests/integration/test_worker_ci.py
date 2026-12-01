@@ -448,3 +448,42 @@ class WorkerIntegration(unittest.TestCase):
         self.assertFalse((DATA / "backups" / archive["operation"] / "box").exists())
         self.assertEqual((self.root(a) / "value").read_text(), "second")
         print("PASS: default one prior workspace replacement, exact explicit purge, retained live secret, final deleted-box secret retirement")
+
+    def test_purge_crash_recovery(self):
+        from agybox.backups import catalog, purge
+        from agybox.journal import transition
+        from agybox.locking import box_locks
+        import signal
+        box = self.box("Purge recovery")
+        for cut in ("purge-intent", "purge-removed"):
+            start_isolated(DATA, box)
+            self.exec(box, "sh", "-c", "mkdir -p /workspace/retained; printf old > /workspace/retained/value")
+            stop_container(box)
+            result = self.submit("delete-files", {"box": box.id, "paths": ["retained"], "confirmed": True, "leave_stopped": True})
+            self.assertEqual(result["status"], "committed", result)
+            with State.open(DATA) as state:
+                entry = next(v for v in catalog(state, box.id)["backups"] if v["path"] == "workspace/retained")
+                request = {"box": box.id, "backup": entry["operation"], "index": entry["index"], "confirmed": True}
+                with patch("agybox.supervisor.launch"):
+                    op = sup.submit_guarded(DATA, state, {"command": "purge-backup", "parameters": request})
+                self.operations.append(op)
+                with state.transaction():
+                    transition(state, op, "active")
+            pid = os.fork()
+            if pid == 0:
+                with State.open(DATA) as state, box_locks(DATA / "locks", [box.id]):
+                    state.parent_operation = op
+                    def boundary(name):
+                        if name == cut:
+                            os.kill(os.getpid(), signal.SIGKILL)
+                    purge(DATA, state, request, boundary=boundary)
+                os._exit(3)
+            _, status = os.waitpid(pid, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), -signal.SIGKILL)
+            with State.open(DATA) as state:
+                self.assertTrue(sup.quiescent(op))
+                self.assertEqual(sup.recover(DATA, state, op)["status"], "committed")
+                self.assertEqual(sup.recover(DATA, state, op)["status"], "committed")
+                self.assertFalse(any(v["operation"] == entry["operation"] for v in catalog(state, box.id)["backups"]))
+            self.assertFalse((DATA / "backups" / entry["operation"] / f"target-{entry['index']:04d}").exists())
+        print("PASS: actual SIGKILL before and after backup removal; durable purge completes idempotently")

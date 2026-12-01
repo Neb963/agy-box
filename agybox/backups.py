@@ -95,6 +95,46 @@ def _source(state, identifier, operation, index, *, allow_purged=False):
                      "purged": purged}
 
 
+def _group_key(path):
+    from .context import BASE
+    from .credentials import HOSTS, IDENTITY
+    parts = tuple(path)
+    if parts in (HOSTS, IDENTITY):
+        return ("credential",)
+    if parts[:3] == BASE and len(parts) == 5:
+        from .browser import conversation_id
+        area, name = parts[-2:]
+        if area == "brain":
+            return ("native", conversation_id(name))
+        if area == "conversations" and ".db" in name:
+            return ("native", conversation_id(name.split(".db", 1)[0]))
+    return ("path", *parts)
+
+
+def _groups(record):
+    groups = {}
+    for item in record["targets"]:
+        if item["skip"] or item["old"] is None or item["index"] in record.get("purged_targets", []):
+            continue
+        groups.setdefault(_group_key(item["path"]), []).append(item)
+    return groups
+
+
+def _members(state, identifier, operation, index):
+    payload, source = _source(state, identifier, operation, index)
+    if index == -1:
+        return payload, [(index, source)]
+    record = payload["filesystem"]
+    key = _group_key(record["targets"][index]["path"])
+    items = _groups(record)[key]
+    return payload, [(item["index"], _source(state, identifier, operation, item["index"])[1]) for item in items]
+
+
+def _decision(members):
+    return [{"index": index, "identity": source["identity"], "parent": source["parent"]}
+            for index, source in members]
+
+
 def _references(state, operation, own):
     # Historical terminal rows retain provenance, not a live recovery claim.
     # Reject any outstanding request or journal referring to this UUID.
@@ -235,19 +275,29 @@ def recover(data, state, operation, *, boundary: Callable[[str], None] = lambda 
     if (record["version"] != 1 or record["phase"] != "retiring"
             or [r[0] for r in state.connection.execute("SELECT box_id FROM operation_boxes WHERE operation_id=?", (operation,))] != [identifier]):
         _fail("Invalid durable purge decision.")
-    original, source = _source(state, identifier, backup, index)
-    if (source["identity"] != record["identity"] or source["parent"] != record["parent"]):
-        _fail("Backup record changed since retirement approval.")
+    if "members" in record:
+        original, members = _members(state, identifier, backup, index)
+        if record["members"] != _decision(members):
+            _fail("Backup group changed since retirement approval.")
+    else:
+        # Earlier version-one retirement records describe a single slot.
+        original, source = _source(state, identifier, backup, index)
+        if source["identity"] != record["identity"] or source["parent"] != record["parent"]:
+            _fail("Backup record changed since retirement approval.")
+        members = [(index, source)]
     _references(state, backup, {operation, state.parent_operation})
-    _verify(data, backup, source, initial=False)
-    _remove(data, backup, source)
-    boundary("purge-removed")
+    for _, source in members:
+        _verify(data, backup, source, initial=False)
+    for _, source in members:
+        _remove(data, backup, source)
+        boundary("purge-removed")
     _remove_secret(data, state, identifier, backup, record["secret"])
     with state.transaction():
-        if source["key"] == "filesystem":
-            original["filesystem"].setdefault("purged_targets", []).append(index)
-        else:
-            original[source["key"]]["archive_purged"] = True
+        for member, source in members:
+            if source["key"] == "filesystem":
+                original["filesystem"].setdefault("purged_targets", []).append(member)
+            else:
+                original[source["key"]]["archive_purged"] = True
         _update(state, backup, original)
         record["phase"] = "committed"
         _update(state, operation, payload)
@@ -259,9 +309,10 @@ def purge(data, state, p, *, boundary: Callable[[str], None] = lambda _: None):
     validate(p)
     identifier, backup, index = p["box"], p["backup"], p["index"]
     state.require_box_idle(identifier)
-    _, source = _source(state, identifier, backup, index)
+    _, members = _members(state, identifier, backup, index)
     _references(state, backup, {state.parent_operation})
-    _verify(data, backup, source, initial=True)
+    for _, source in members:
+        _verify(data, backup, source, initial=True)
     secret = _secret_candidate(data, state, identifier, backup) if index == -1 else None
     with state.transaction():
         _references(state, backup, {state.parent_operation})
@@ -270,7 +321,7 @@ def purge(data, state, p, *, boundary: Callable[[str], None] = lambda _: None):
             raise ManagerError("CANCELLED", "Purge cancelled before irreversible retirement.")
         operation = record_intent(state, "purge-backup", [identifier], {"purge": {
             "version": 1, "phase": "retiring", "box": identifier, "backup": backup, "index": index,
-            "identity": source["identity"], "parent": source["parent"], "secret": secret}})
+            "members": _decision(members), "secret": secret}})
         transition(state, operation, "active")
     boundary("purge-intent")
     try:
@@ -295,11 +346,12 @@ def catalog(state, identifier=None):
             box = record["destination"]
             if identifier is not None and box != identifier:
                 continue
-            for item in record["targets"]:
-                if item["skip"] or item["old"] is None or item["index"] in record.get("purged_targets", []):
-                    continue
+            for key, items in _groups(record).items():
+                item = items[0]
+                path = ("Protected GitHub credential backup" if key[0] == "credential" else
+                        "Native conversation " + key[1] if key[0] == "native" else "/".join(item["path"]))
                 rows.append({"box": box, "operation": row["id"], "index": item["index"],
-                             "path": "/".join(item["path"]), "kind": "replacement" if item["new"] else "removal",
+                             "path": path, "kind": "replacement" if any(i["new"] for i in items) else "removal",
                              "created_utc": row["created_utc"]})
         for key in ("deletion", "rebuild"):
             record = payload.get(key)
@@ -315,9 +367,9 @@ def catalog(state, identifier=None):
 
 
 def retain_latest(data, state, parent):
-    """Default retention: prune older exact-path replacements only after
-    verifying a newer committed replacement backup. Never auto-purge deletes,
-    whole-box archives, or unresolved data. Failure before intent is advisory.
+    """Retire older replacements only when the newer backup covers the
+    old group's replaced primary paths. Keep native DB/brain/sidecars and
+    credential pairs together; never prune unresolved or removal-only data.
     """
     from .supervisor import children, cancelled
     warnings = []
@@ -329,23 +381,33 @@ def retain_latest(data, state, parent):
         if record is None:
             continue
         identifier = record["destination"]
-        for item in record["targets"]:
-            if item["skip"] or item["old"] is None or item["new"] is None or cancelled(state, parent):
+        for key, items in _groups(record).items():
+            newer_paths = {tuple(i["path"]) for i in items if i["new"] is not None}
+            if not newer_paths or cancelled(state, parent):
                 continue
-            # Do not auto-purge private credential or native conversation
-            # backup components individually; keep complete atomic sets.
-            if item["path"][0] != "workspace":
-                continue
-            _, newest = _source(state, identifier, child["id"], item["index"])
             try:
-                _verify(data, child["id"], newest, initial=True)
-                older = catalog(state, identifier)["backups"]
+                _, newest = _members(state, identifier, child["id"], items[0]["index"])
+                for _, source in newest:
+                    _verify(data, child["id"], source, initial=True)
+                # Iterate exact destination transactions, not the bounded
+                # public history listing. Older sidecars are coupled to
+                # their DB and may be retired with an older complete group.
+                older = list(state.connection.execute(
+                    "SELECT o.id,p.payload_json FROM operations o JOIN operation_payloads p ON o.id=p.operation_id "
+                    "JOIN operation_boxes b ON b.operation_id=o.id WHERE b.box_id=? AND o.status='committed' AND o.created_utc<?",
+                    (identifier, child["created_utc"])))
                 for candidate in older:
-                    if (candidate["kind"] != "replacement" or candidate["path"] != newest["path"]
-                            or candidate["operation"] == child["id"] or candidate["created_utc"] >= child["created_utc"]):
+                    previous = json.loads(candidate["payload_json"]).get("filesystem")
+                    if not previous or previous["destination"] != identifier:
                         continue
-                    purge(data, state, {"box": identifier, "backup": candidate["operation"],
-                                        "index": candidate["index"], "confirmed": True})
+                    group = _groups(previous).get(key, [])
+                    required = {tuple(i["path"]) for i in group if i["new"] is not None}
+                    if not required or not required.issubset(newer_paths):
+                        continue
+                    if cancelled(state, parent):
+                        break
+                    purge(data, state, {"box": identifier, "backup": candidate["id"],
+                                        "index": group[0]["index"], "confirmed": True})
             except ManagerError as error:
                 if error.code.endswith("UNCERTAIN"):
                     raise

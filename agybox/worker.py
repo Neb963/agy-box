@@ -99,7 +99,7 @@ def run(data: Path, state: State, operation: str) -> None:
                 started = time.monotonic()
                 try:
                     result = execute(data, state, command, parameters)
-                    if command in ("transfer", "import", "rename-file", "restore"):
+                    if command in ("transfer", "import", "rename-file", "restore", "capture-github", "provision-github"):
                         from .backups import retain_latest
                         warnings = retain_latest(data, state, operation)
                         if warnings:
