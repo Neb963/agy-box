@@ -258,13 +258,15 @@ def terminal_probe(box):
 
 
 def ci():
-    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_OS") == "Linux", "CI-only probe"
+    assert (os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_OS") == "Linux"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"), "CI-only probe"
     tag = "agy-p0-" + uuid.uuid4().hex[:12]
     boxes = []
     try:
         # Keep successful build chatter out of the compatibility evidence log.
         try:
-            run(DOCKER + ["build", "--tag", tag, "tests/probes"], timeout=300)
+            # Use the disposable runner network only for signed package retrieval during build.
+            run(DOCKER + ["build", "--network=host", "--tag", tag, "tests/probes"], timeout=600)
         except subprocess.CalledProcessError as exc:
             print((exc.stdout + exc.stderr)[-32768:].decode(errors="replace"), file=sys.stderr)
             raise
