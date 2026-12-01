@@ -16,7 +16,8 @@ class RuntimeTests(unittest.TestCase):
         box = Box(new_id(), "unsafe ; name", "se-sto-wg-001")
         operation = new_id()
         image = "sha256:" + "a" * 64
-        with patch("agybox.runtime._box_directories", return_value=(Path("/root/home"), Path("/root/workspace"))):
+        with patch("agybox.runtime._box_directories", return_value=(Path("/root/home"), Path("/root/workspace"))), \
+                patch("agybox.runtime.resolver_path", return_value=Path("/root/resolver.conf")):
             args = create_arguments(Path("/root"), box, operation, image)
         self.assertNotIn(box.name, args)
         self.assertEqual(args[args.index("--network") + 1], "none")
@@ -29,6 +30,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn(runtime_name(box, operation), args)
         self.assertIn("/root/home:/home/agy:Z", args)
         self.assertIn("/root/workspace:/workspace:Z", args)
+        self.assertIn("type=bind,source=/root/resolver.conf,target=/etc/resolv.conf,readonly", args)
 
     def test_image_id_rejects_options_and_mutable_tags(self):
         for value in ("ubuntu:latest", "--privileged", "sha256:" + "a"*12):

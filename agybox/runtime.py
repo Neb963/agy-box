@@ -14,6 +14,7 @@ import time
 from .errors import ManagerError
 from .model import Box, box_id, container_id
 from .locking import private_dir
+from .resolver import RESOLVER_TARGET, label_resolver, replace_resolver, resolver_path, verify_resolver_label
 
 DOCKER = "/usr/bin/docker"
 SAFE_ENV = {"PATH": "/usr/bin:/usr/sbin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
@@ -175,6 +176,7 @@ def prepare_new_directories(root: Path, box: Box) -> None:
         path.mkdir(mode=0o700)
         os.chown(path, 1000, 1000, follow_symlinks=False)
         _fsync_dir(path)
+    replace_resolver(root, box, ("127.0.0.1",), initial=True)
     _fsync_dir(directory)
     _fsync_dir(root)
 
@@ -193,6 +195,7 @@ def create_arguments(root: Path, box: Box, operation: str, image: str) -> list[s
             "--cpus", str(box.cpus), "--pids-limit", str(box.pids_limit),
             "--volume", f"{home}:/home/agy:Z",
             "--volume", f"{workspace}:/workspace:Z",
+            "--mount", f"type=bind,source={resolver_path(root, box)},target={RESOLVER_TARGET},readonly",
             "--tmpfs", AUTH_RUNTIME + ":" + AUTH_TMPFS,
             "--no-healthcheck"]
     for capability in sorted(CAPABILITIES):
@@ -206,6 +209,8 @@ def verify_config(root: Path, box: Box) -> None:
     host = _json_inspect(box, "{{json .HostConfig}}")
     mounts = _json_inspect(box, "{{json .Mounts}}")
     config = _json_inspect(box, "{{json .Config}}")
+    resolver = resolver_path(root, box)
+    verify_resolver_label(root, box)
     try:
         def caps(values):
             return {v.removeprefix("CAP_") for v in (values or [])}
@@ -219,7 +224,8 @@ def verify_config(root: Path, box: Box) -> None:
                             and all(m["Type"] == "tmpfs" and m["Destination"] == AUTH_RUNTIME
                                     and not m.get("Source") and m["RW"] for m in other_mounts))
         expected = {("bind", str(home), "/home/agy", True),
-                    ("bind", str(workspace), "/workspace", True)}
+                    ("bind", str(workspace), "/workspace", True),
+                    ("bind", str(resolver), RESOLVER_TARGET, False)}
         valid = (
             host["NetworkMode"] == "none" and host["Init"] is True
             and host["Privileged"] is False and host["IpcMode"] == "private"
@@ -237,7 +243,12 @@ def verify_config(root: Path, box: Box) -> None:
             and caps(host["CapDrop"]) == {"ALL"}
             and caps(host["CapAdd"]) == CAPABILITIES
             and set(host["Binds"]) == {f"{home}:/home/agy:Z", f"{workspace}:/workspace:Z"}
-            and len(bind_mounts) == 2 and mount_values == expected and runtime_mount_ok
+            and len(bind_mounts) == 3 and mount_values == expected and runtime_mount_ok
+            and len(host.get("Mounts") or []) == 1
+            and host["Mounts"][0]["Type"] == "bind"
+            and host["Mounts"][0]["Source"] == str(resolver)
+            and host["Mounts"][0]["Target"] == RESOLVER_TARGET
+            and host["Mounts"][0]["ReadOnly"] is True
             and config["User"] == "1000:1000"
             and not config.get("Entrypoint")
             and config["Cmd"] == ["/usr/bin/sleep", "infinity"])
@@ -257,6 +268,7 @@ def create_container(root: Path, box: Box, operation: str, image: str) -> Box:
     created = replace(box, container=value)
     if inspect_managed(created, operation_id=operation) != "created":
         raise ManagerError("RUNTIME_UNSAFE", "New container is not stopped.")
+    label_resolver(root, created)
     verify_config(root, created)
     return created
 
