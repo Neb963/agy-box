@@ -63,19 +63,22 @@ def command(args, *, check=True, timeout=60, capture=True):
     return result
 
 
-def trusted(path, *, directory=False, mode=None):
+def trusted(path, *, directory=False, mode=None, system_ancestor=False):
     info = path.lstat()
-    require(info.st_uid == 0 and info.st_gid == 0
+    require(info.st_uid == 0 and (info.st_gid == 0 or (system_ancestor and directory))
             and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
             and not info.st_mode & 0o022 and (directory or info.st_nlink == 1)
             and (mode is None or stat.S_IMODE(info.st_mode) == mode),
-            "Untrusted system path: " + str(path))
+            f"Untrusted system path: {path} (uid={info.st_uid}, gid={info.st_gid}, mode={stat.S_IMODE(info.st_mode):04o})")
     return info
 
 
 def ancestors(path):
     for p in (*reversed(path.parents), path):
-        trusted(p, directory=True)
+        # Outside the application tree, a nonzero owning group is harmless
+        # when neither group nor other has write permission. The installed
+        # tree and all fixed files still require exact root:root ownership.
+        trusted(p, directory=True, system_ancestor=p != BASE and BASE not in p.parents)
 
 
 def sync_dir(path):

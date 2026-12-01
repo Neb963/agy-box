@@ -118,6 +118,7 @@ test "$ID" = fedora && test "$VERSION_ID" = 43
 test "$(uname -m)" = x86_64
 test "$(getenforce)" = Enforcing
 echo "PASS: booted Fedora $VERSION_ID x86_64 with SELinux enforcing"
+stat -c 'system ancestor %n uid=%u gid=%g mode=%a type=%F' / /opt /var /var/lib /etc /etc/sudoers.d /usr /usr/share
 python3 --version
 # Only the storage test dependency is installed here. The actual release
 # installer must install its own missing Fedora/Docker dependencies.

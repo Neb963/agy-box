@@ -36,3 +36,17 @@ class ReleaseTests(unittest.TestCase):
             (source / "install.sh").write_text("modified")
             with self.assertRaisesRegex(installer.InstallError, "checksum mismatch"):
                 installer.stage_release(source, root / "stage", {"install.sh": "a"*64}, b"{}")
+
+    def test_system_ancestor_nonzero_group_without_write(self):
+        from types import SimpleNamespace
+        path = Path("/")
+        def info(mode):
+            return SimpleNamespace(st_uid=0, st_gid=123, st_mode=0o040000 | mode, st_nlink=1)
+        with patch.object(Path, "lstat", return_value=info(0o755)):
+            installer.trusted(path, directory=True, system_ancestor=True)
+            with self.assertRaises(installer.InstallError):
+                installer.trusted(path, directory=True)
+        for mode in (0o775, 0o757):
+            with patch.object(Path, "lstat", return_value=info(mode)):
+                with self.assertRaises(installer.InstallError):
+                    installer.trusted(path, directory=True, system_ancestor=True)
