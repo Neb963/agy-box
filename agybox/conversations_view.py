@@ -1,7 +1,7 @@
 """Separate Markdown and native conversation actions; no prompt automation."""
 from gi.repository import Gdk, Gtk
 from .gui import button, label, scroll, entry
-from .files_view import choose_destinations, visible
+from .files_view import choose_destinations, visible, import_host, export_host
 
 
 class ConversationsView(Gtk.Box):
@@ -15,6 +15,10 @@ class ConversationsView(Gtk.Box):
         button("Copy native conversation…", lambda _: self.copy("native"), bar)
         button("Copy AGY MD…", lambda _: self.copy("markdown"), bar)
         button("Resume…", self.resume, bar)
+        local = Gtk.Box(spacing=6)
+        self.pack_start(local, False, False, 0)
+        button("Import Markdown…", lambda _: import_host(window, self.identifier, scope="markdown"), local)
+        button("Export Markdown…", lambda _: export_host(window, self.identifier, self.selected(), "markdown"), local)
         self.store = Gtk.ListStore(str, str, str, str, str)
         self.tree = Gtk.TreeView(model=self.store)
         self.tree.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)

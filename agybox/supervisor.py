@@ -53,6 +53,10 @@ def validate_request(raw: object, *, initial: bool = True) -> tuple[str, list[st
         identifier = new_id() if initial else box_id(p["box"])
         Box(identifier, p["name"], p["relay"], memory_mib=p["memory_mib"], cpus=p["cpus"])
         return command, [identifier], dict(p, box=identifier)
+    if command == "install-agy":
+        if set(p) != {"box", "confirmed"} or p["confirmed"] is not True:
+            raise ManagerError("CONFIRM_INSTALL", "Approve the official AGY installation or update.")
+        return command, [box_id(p["box"])], dict(p)
     if command in ("delete", "rebuild"):
         if set(p) != {"box", "confirmed"} or p["confirmed"] is not True:
             raise ManagerError("CONFIRM_" + command.upper(), "Explicit destructive lifecycle confirmation is required.")

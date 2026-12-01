@@ -49,6 +49,9 @@ def execute(data: Path, state: State, command: str, p: dict) -> dict:
             if outcome != "committed":
                 raise ManagerError("CREDENTIAL_PENDING", "Created box retained; credential copy remains pending.")
         return {"box": asdict(state.get_box(box.id))}
+    if command == "install-agy":
+        from .agy_install import install
+        return install(data, state, p["box"])
     if command == "delete":
         from .deletion import delete_box
         return delete_box(data, state, p["box"], confirmed=p["confirmed"])

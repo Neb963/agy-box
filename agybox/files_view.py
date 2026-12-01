@@ -16,7 +16,7 @@ class Pane(Gtk.Box):
         self.combo = Gtk.ComboBoxText()
         self.combo.get_accessible().set_name("Destination box" if right else "Source box")
         self.pack_start(self.combo, False, False, 0)
-        self.combo.connect("changed", self.changed)
+        self.changed_handler = self.combo.connect("changed", self.changed)
         bar = Gtk.Box(spacing=5)
         self.pack_start(bar, False, False, 0)
         button("Up", self.up, bar)
@@ -40,13 +40,18 @@ class Pane(Gtk.Box):
 
     def boxes(self, preferred=None):
         current = preferred or self.identifier
-        self.combo.remove_all()
-        for identifier, row in self.window.rows.items():
-            self.combo.append(identifier, row["box"]["name"])
-        if current in self.window.rows:
-            self.combo.set_active_id(current)
-        elif self.window.rows:
-            self.combo.set_active(0)
+        self.combo.handler_block(self.changed_handler)
+        try:
+            self.combo.remove_all()
+            for identifier, row in self.window.rows.items():
+                self.combo.append(identifier, row["box"]["name"])
+            if current in self.window.rows:
+                self.combo.set_active_id(current)
+            elif self.window.rows:
+                self.combo.set_active(0)
+        finally:
+            self.combo.handler_unblock(self.changed_handler)
+        self.changed(self.combo)
 
     def changed(self, combo):
         identifier = combo.get_active_id()
@@ -136,6 +141,11 @@ class FilesView(Gtk.Box):
                           ("Copy workspace…", lambda _: self.copy("workspace")),
                           ("Rename…", self.rename), ("Delete…", self.delete), ("Backup history…", self.history)):
             button(title, cb, bar)
+        local = Gtk.Box(spacing=5)
+        self.pack_start(local, False, False, 0)
+        button("Import file…", lambda _: import_host(window, self.left.identifier, scope="files", target_dir=self.left.path), local)
+        button("Import folder…", lambda _: import_host(window, self.left.identifier, scope="files", target_dir=self.left.path, folder=True), local)
+        button("Export selected…", lambda _: export_host(window, self.left.identifier, self.left.selected(), "files"), local)
         split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.pack_start(split, True, True, 0)
         self.left = Pane(window)
@@ -216,3 +226,53 @@ class FilesView(Gtk.Box):
                 self.window.submit("restore", {"box": identifier, "backup": row[1], "index": row[2],
                                               "replace": approved, "confirmed": True, "leave_stopped": False})
         self.window.request(lambda: self.window.transport("history", identifier), done)
+
+def choose_host(window, title, action, *, name=None):
+    d = Gtk.FileChooserDialog(title=title, transient_for=window, action=action)
+    d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Select", Gtk.ResponseType.OK)
+    d.set_local_only(True)
+    if name is not None:
+        d.set_current_name(name)
+    accepted = d.run() == Gtk.ResponseType.OK
+    result = d.get_filename() if accepted else None
+    d.destroy()
+    return result
+
+
+def import_host(window, identifier, *, scope, target_dir="", folder=False):
+    if not identifier:
+        return window.notice("Select the destination box.")
+    host = choose_host(window, "Select a local source", Gtk.FileChooserAction.SELECT_FOLDER if folder else Gtk.FileChooserAction.OPEN)
+    if not host:
+        return
+    from pathlib import Path
+    replace = False
+    target = ""
+    if scope == "files":
+        d = Gtk.Dialog(title="Import local content", transient_for=window, modal=True)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        d.add_button("Import", Gtk.ResponseType.OK)
+        w = entry("/".join(v for v in (target_dir, Path(host).name) if v))
+        approval = Gtk.CheckButton(label="Replace a different destination with a retained backup")
+        d.get_content_area().pack_start(label("Workspace-relative destination. Affected running box stops and restarts only when safe."), False, False, 8)
+        d.get_content_area().pack_start(w, False, False, 8)
+        d.get_content_area().pack_start(approval, False, False, 8)
+        d.show_all()
+        accepted = d.run() == Gtk.ResponseType.OK
+        target, replace = w.get_text(), approval.get_active()
+        d.destroy()
+        if not accepted:
+            return
+    elif not confirmation(window, "Import Markdown handoff?", "Create a new private handoff without changing native AGY data. Stop affected box if running."):
+        return
+    window.submit("import", {"box": identifier, "scope": scope, "host": host, "target": target,
+                            "replace": replace, "confirmed": True, "leave_stopped": False})
+
+
+def export_host(window, identifier, paths, scope):
+    if not identifier or not paths:
+        return window.notice("Select content to export.")
+    host = choose_host(window, "Choose a NEW export directory", Gtk.FileChooserAction.SAVE, name="agy-box-export")
+    if host and confirmation(window, "Export selected content?", "Create a new local directory; existing paths are never overwritten. Running box stops and restarts when safe."):
+        window.submit("export", {"box": identifier, "scope": scope, "host": host, "paths": paths,
+                                "confirmed": True, "leave_stopped": False})

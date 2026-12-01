@@ -18,7 +18,7 @@ ROOT = Path("/var/lib/agy-box")
 def parse(argv: list[str]) -> tuple[str, str | None]:
     if len(argv) == 1 and argv[0] in ("status", "list", "overview", "submit", "operations", "catalog", "import-device", "github-status", "distribute-github", "reconcile", "browse"):
         return argv[0], None
-    if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover", "conversations", "history"):
+    if len(argv) == 2 and argv[0] in ("box-status", "operation-status", "cancel", "recover", "conversations", "history", "agy-version"):
         return argv[0], box_id(argv[1])
     raise ManagerError("INVALID_ARGUMENT", "Use status, list, or box-status <box UUID>.")
 
@@ -38,6 +38,12 @@ def dispatch(state: State, command: str, value: str | None) -> dict:
     if command == "conversations" and value is not None:
         from .browser import conversations
         return conversations(ROOT, state, value)
+    if command == "agy-version" and value is not None:
+        from .agy_install import version
+        from .locking import box_locks
+        with box_locks(ROOT / "locks", [value]):
+            state.require_box_idle(value)
+            return version(state.get_box(value))
     if command == "history" and value is not None:
         from .fileops import history
         return history(ROOT, state, value)

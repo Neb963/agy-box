@@ -47,6 +47,12 @@ def attach(root: Path, state: State, args: list[str], *, native: str | None = No
         box = state.get_box(value)
         if inspect_managed(box) != "running":
             raise ManagerError("RUNTIME_STATE", "Start the selected box before attaching.")
+        if native is not None:
+            from .browser import _entries
+            brains = {e["name"] for e in _entries(root, box, "brain", ()) if e["kind"] == "directory"}
+            databases = {e["name"] for e in _entries(root, box, "conversations", ()) if e["kind"] == "file"}
+            if native not in brains or native + ".db" not in databases:
+                raise ManagerError("NATIVE_PAIR_MISSING", "The selected native conversation pair is missing; no session opened.")
         if mode == "normal":
             if _observe_locked(root, state, box).status != "Verified":
                 raise ManagerError("VPN_NOT_VERIFIED", "Verify the selected relay or explicitly start offline.")

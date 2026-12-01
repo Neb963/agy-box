@@ -89,6 +89,8 @@ class TerminalView(Gtk.Box):
         self.session.get_accessible().set_name("Terminal session")
         bar.pack_start(self.session, False, False, 0)
         button("Open / reattach", lambda _: self.open(self.session.get_active_id(), "normal"), bar)
+        button("Install / update AGY…", self.install_agy, bar)
+        button("Version", self.version, bar)
         button("+ Shell", self.extra_shell, bar)
         self.offline = button("Offline shell", lambda _: self.open("shell", "offline"), bar)
         self.recovery = button("Recovery shell", lambda _: self.open("shell", "recovery"), bar)
@@ -102,6 +104,18 @@ class TerminalView(Gtk.Box):
         available = row and not row["busy"] and row["docker_state"] == "running"
         self.offline.set_sensitive(bool(available and row["offline"]))
         self.recovery.set_sensitive(bool(available and row["offline"]))
+
+    def install_agy(self, _):
+        row = self.window.rows.get(self.identifier)
+        if not row or row["busy"] or row["offline"] or row["docker_state"] != "running":
+            return self.window.notice("Start the box with its selected verified VPN before installing AGY.")
+        if confirmation(self.window, "Run the official AGY installer?", "Install or update in this box only, as agy. Existing updater locks are preserved. No login or prompt is automated."):
+            self.window.submit("install-agy", {"box": self.identifier, "confirmed": True})
+
+    def version(self, _):
+        identifier = self.identifier
+        self.window.request(lambda: self.window.transport("agy-version", identifier),
+                            lambda r: self.window.notice("AGY version: " + r["version"]))
 
     def extra_shell(self, _):
         for n in range(1, 33):
@@ -523,6 +537,21 @@ class Window(Gtk.ApplicationWindow):
                 self.request(lambda: self.transport(command, value), lambda _: self.refresh())
         button("Cancel before commit", lambda _: selected("cancel"), controls)
         button("Retry recovery", lambda _: selected("recover"), controls)
+        def retry_snapshot(_):
+            model, it = view.get_selection().get_selected()
+            if it is None:
+                return
+            operation = model[it][0]
+            record = next((o for o in self.operations if o["id"] == operation), None)
+            if not record or record["kind"] != "transfer" or record["status"] not in ("committed", "failed", "rolled_back"):
+                return self.notice("Select a settled transfer with retained content.")
+            from .files_view import choose_destinations
+            result = record.get("result") or {}
+            snapshot = result.get("snapshot") or operation
+            policy = choose_destinations(self, None, None, "Retry uncommitted destinations")
+            if policy:
+                self.submit("transfer", dict(policy, snapshot=snapshot))
+        button("Retry retained snapshot…", retry_snapshot, controls)
         button("Refresh", lambda _: self.refresh(), controls)
         self.operation_dialog = d
         self.update_operations()

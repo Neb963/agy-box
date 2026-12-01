@@ -42,6 +42,26 @@ def main():
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        check=False, timeout=5)
     if session.startswith("agy-"):
+        # Recheck both exact entries inside the box immediately before opening.
+        import stat
+        fd = os.open("/home/agy", flags)
+        try:
+            for part in (".gemini", "antigravity-cli"):
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            brain = os.open("brain", flags, dir_fd=fd)
+            conversations = os.open("conversations", flags, dir_fd=fd)
+            try:
+                with_id = session[4:]
+                if (not stat.S_ISDIR(os.stat(with_id, dir_fd=brain, follow_symlinks=False).st_mode)
+                        or not stat.S_ISREG(os.stat(with_id + ".db", dir_fd=conversations, follow_symlinks=False).st_mode)):
+                    raise ValueError("Native conversation pair missing")
+            finally:
+                os.close(brain)
+                os.close(conversations)
+        finally:
+            os.close(fd)
         # Canonical UUID validated above; no arbitrary shell text.
         command = "/bin/bash -lc 'exec agy --conversation " + session[4:] + "'"
     else:
