@@ -29,7 +29,8 @@ for attempt in $(seq 1 100); do
   sleep .1
 done
 test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
-python3 -B -c 'import gi; gi.require_version("Gtk","3.0"); from gi.repository import Gtk,Gdk; d=Gdk.Display.get_default(); assert d is not None and d.__gtype__.name == "GdkWaylandDisplay"; print("Native GTK backend:", d.__gtype__.name)'
+python3 -B -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("Gdk","3.0"); from gi.repository import Gtk,Gdk; d=Gdk.Display.get_default(); assert d is not None and d.__gtype__.name == "GdkWaylandDisplay"; print("Native GTK backend:", d.__gtype__.name)'
+python3 -B tests/integration/cold_gui_ci.py
 # Xvfb retains the full suite including real clipboard ownership. A
 # seatless compositor cannot prove interactive keyboard/clipboard behavior.
 PYTHONPATH=/src/tests/integration:/src python3 -B -m unittest -v \

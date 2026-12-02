@@ -84,9 +84,7 @@ def prepare():
         assert set(boxes) == {'Fedora A', 'Fedora B'}
         a, b = boxes['Fedora A'], boxes['Fedora B']
         assert all(inspect_managed(box) in STOPPED for box in (a, b))
-    # Test-only display infrastructure is installed after production install.
-    ci.command('/usr/bin/dnf', '-y', '--setopt=install_weak_deps=False', 'install',
-               'xorg-x11-server-Xvfb', 'xorg-x11-xauth', 'dbus-daemon', 'dejavu-sans-mono-fonts', timeout=600)
+    # Display infrastructure was installed by the earlier cold desktop test.
     assert ci.submit('offline-start', {'box': a.id})['authentication'] == 'ready'
     try:
         gui = ci.owner('/usr/bin/xvfb-run', '-a', '/usr/bin/dbus-run-session', '--', '/usr/bin/python3',

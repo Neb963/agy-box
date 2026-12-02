@@ -1,6 +1,5 @@
 """Separate Markdown and native conversation actions; no prompt automation."""
-from gi.repository import Gdk, Gtk
-from .gui import button, label, scroll, entry
+from .gui import Gdk, Gtk, button, label, scroll, entry
 from .files_view import choose_destinations, visible, import_host, export_host
 
 

@@ -7,6 +7,9 @@ from pathlib import Path
 
 import gi
 gi.require_version("Gtk", "3.0")
+# Gtk 3 can coexist with Gtk 4 on the host. Pin Gdk before importing
+# it, even when Gtk has already been required but not yet imported.
+gi.require_version("Gdk", "3.0")
 gi.require_version("Vte", "2.91")
 from gi.repository import Gdk, Gio, GLib, Gtk, Vte
 
