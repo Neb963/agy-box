@@ -833,7 +833,9 @@ class Window(Gtk.ApplicationWindow):
                 if len(data) > 65536:
                     raise ManagerError("INVALID_CONFIG", "Configuration exceeds the input bound.")
                 return self.transport("import-device", data=data)
-            self.request(work, lambda _: self.notice("Device configuration imported."))
+            self.notice("Importing WireGuard device configuration…")
+            self.request(work, lambda _: self.notice("Device configuration imported. Select a box and click Start."),
+                         error=lambda failure: self.notice(f"{failure.code}: {failure.message}"))
 
     def settings(self):
         def opened(result):
@@ -843,7 +845,7 @@ class Window(Gtk.ApplicationWindow):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=14)
             d.get_content_area().add(box)
             box.pack_start(label("Mullvad · one approved WireGuard device"), False, False, 0)
-            button("Import device configuration…", lambda _: self.import_device(), box)
+            button("Import device configuration…", lambda _: d.response(12), box)
             button("Refresh relay catalog", lambda _: self.refresh_catalog(force=True), box)
             box.pack_start(label("GitHub · one approved native credential"), False, False, 0)
             box.pack_start(label((profile["name"] + " · " + profile["email"] +
@@ -860,6 +862,10 @@ class Window(Gtk.ApplicationWindow):
                 self.capture_github(profile)
             elif response == 11:
                 self.distribute(profile["generation"])
+            elif response == 12:
+                # Close the modal Settings window before selecting a file.
+                # Import success/failure belongs in the visible main status.
+                self.import_device()
         self.request(lambda: self.transport("github-status"), opened)
 
     def capture_github(self, profile):

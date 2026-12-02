@@ -164,3 +164,26 @@ class GuiTests(unittest.TestCase):
                 self.assertEqual(calls, [("browse", b), ("browse", a)])
         finally:
             w.destroy()
+
+    def test_settings_closes_before_device_import(self):
+        app = Gtk.Application(application_id="io.agybox.TestDeviceImport")
+        app.register(None)
+        w = Window(app, transport=lambda *args: {"profile": None, "pending": []}, schedule=False)
+        settings_dialog = None
+        def choose_import():
+            nonlocal settings_dialog
+            settings_dialog, = [d for d in Gtk.Window.list_toplevels()
+                                if isinstance(d, Gtk.Dialog) and d.get_title() == "Settings"]
+            settings_dialog.response(12)
+            return GLib.SOURCE_REMOVE
+        def import_after_close():
+            self.assertIsNotNone(settings_dialog)
+            self.assertFalse(settings_dialog.get_visible())
+        try:
+            with patch.object(w, "request", side_effect=lambda fn, done, **kw: done(fn())), \
+                 patch.object(w, "import_device", side_effect=import_after_close) as import_device:
+                GLib.idle_add(choose_import)
+                w.settings()
+                import_device.assert_called_once_with()
+        finally:
+            w.destroy()
