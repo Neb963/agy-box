@@ -99,14 +99,44 @@ def parse_config(raw: bytes) -> Device:
         dns = tuple(_dns(value) for value in _list(interface["DNS"]))
         if not 1 <= len(dns) <= 3 or len(set(dns)) != len(dns):
             raise ValueError("dns count")
-        allowed = _list(peer["AllowedIPs"])
+        # Mullvad's configuration generator can spell ::/0 as ::0/0.
+        # Compare networks, not their spelling; never accept host bits,
+        # non-default routes or duplicate aliases.
+        try:
+            allowed = tuple(str(ipaddress.ip_network(value, strict=True))
+                            for value in _list(peer["AllowedIPs"]))
+        except ValueError:
+            raise ValueError("allowed IPs") from None
         if set(allowed) not in ({"0.0.0.0/0"}, {"0.0.0.0/0", "::/0"}) or len(allowed) != len(set(allowed)):
             raise ValueError("allowed IPs")
         endpoint, port = _endpoint(peer["Endpoint"])
         return Device(key32(interface["PrivateKey"]), v4[0], v6[0] if v6 else None,
                       dns, key32(peer["PublicKey"]), endpoint, port, "::/0" in allowed)
-    except (ValueError, KeyError, TypeError, UnicodeError):
-        raise ManagerError("INVALID_CONFIG", "Unsupported or malformed WireGuard configuration. No key was imported.") from None
+    except (ValueError, KeyError, TypeError, UnicodeError) as error:
+        # Never include arbitrary exception text: ipaddress errors can
+        # contain input values. Map only known constant reasons.
+        reasons = {
+            "size": "The file is empty or exceeds 64 KiB.",
+            "duplicate section": "Expected exactly one Interface and one Peer section.",
+            "field": "Expected a plain WireGuard .conf file with Interface and Peer sections.",
+            "unsupported field": "A field is unsupported, repeated or empty. Use a standard single-peer configuration without hooks or custom options.",
+            "required field": "A required Interface or Peer field is missing.",
+            "address": "The tunnel address must include its prefix length.",
+            "address count": "Expected one IPv4 tunnel address and at most one IPv6 tunnel address.",
+            "tunnel address": "The tunnel address is not a supported private address.",
+            "dns": "Invalid IPv4 DNS server.",
+            "dns count": "Expected one to three distinct IPv4 DNS servers.",
+            "allowed IPs": "AllowedIPs must contain only the full IPv4 default route and optional IPv6 default route, without duplicates.",
+            "invalid key": "A WireGuard key is invalid.",
+            "endpoint": "Expected a numeric peer endpoint and port.",
+            "nonpublic endpoint": "The peer endpoint must be a public IP address.",
+            "port": "The endpoint port is outside the valid range.",
+        }
+        if isinstance(error, KeyError):
+            detail = "A required Interface or Peer section is missing."
+        else:
+            detail = reasons.get(str(error), "Invalid address, DNS, endpoint, list or file encoding.")
+        raise ManagerError("INVALID_CONFIG", detail + " No key was imported.") from None
 
 
 def normalized(device: Device) -> bytes:

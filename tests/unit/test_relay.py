@@ -127,3 +127,42 @@ class DeviceTests(unittest.TestCase):
             with self.subTest(), self.assertRaises(ManagerError) as error:
                 parse_config(raw)
             self.assertNotIn(KEY, str(error.exception))
+
+    def test_mullvad_default_route_spelling_and_round_trip(self):
+        # Mullvad's documented generator format uses ::0/0.
+        # https://mullvad.net/en/help/quantum-resistant-tunnels-with-wireguard
+        for spelling in (b"::0/0", b"0:0:0:0:0:0:0:0/0"):
+            raw = CONFIG.replace(b"::/0", spelling)
+            self.assertEqual(parse_config(raw), parse_config(CONFIG))
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                import_device(root, raw)
+                self.assertEqual(read_device(root), parse_config(CONFIG))
+                self.assertIn(b"AllowedIPs = 0.0.0.0/0, ::/0",
+                              (root / "secrets/wireguard.conf").read_bytes())
+        self.assertFalse(parse_config(CONFIG.replace(b", ::/0", b"")).ipv6_default)
+
+    def test_default_route_aliases_do_not_weaken_validation(self):
+        for value in (b"::/0,::0/0", b"::/1", b"::1/0", b"::/0,10.0.0.0/8",
+                      b"::/0,garbage", b"::%eth0/0", b"::/0,"):
+            with self.subTest(value=value), self.assertRaises(ManagerError) as error:
+                parse_config(CONFIG.replace(b"::/0", value))
+            self.assertEqual(error.exception.code, "INVALID_CONFIG")
+            self.assertIn("AllowedIPs", error.exception.message)
+
+    def test_import_failure_is_actionable_without_echoing_input(self):
+        for raw, detail in (
+            (CONFIG.replace(b"DNS =", b"PostUp = secret-canary\nDNS ="), "unsupported"),
+            (CONFIG.replace(b"DNS = 10.64.0.1", b"DNS = secret-canary"), "Invalid address"),
+            (CONFIG.replace(b"45.142.26.2", KEY.encode()), "Invalid address"),
+            (CONFIG.replace(b"::/0", b"::/1"), "AllowedIPs"),
+            (CONFIG + b"\n[Peer]\n", "exactly one"),
+        ):
+            with self.subTest(detail=detail), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(ManagerError) as error:
+                    import_device(Path(tmp), raw)
+                self.assertEqual(error.exception.code, "INVALID_CONFIG")
+                self.assertIn(detail, error.exception.message)
+                for secret in (KEY, PEER, "secret-canary"):
+                    self.assertNotIn(secret, error.exception.message)
+                self.assertFalse((Path(tmp) / "secrets/wireguard.conf").exists())
