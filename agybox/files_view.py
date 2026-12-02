@@ -1,7 +1,6 @@
 """Two independent, generation-checked workspace panes."""
 import json
-from gi.repository import Gtk
-from .gui import button, label, scroll, confirmation, entry
+from .gui import Gtk, button, label, scroll, confirmation, entry
 
 
 def visible(value):

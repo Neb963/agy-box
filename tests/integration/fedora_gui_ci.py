@@ -21,6 +21,7 @@ def main(a, b):
     assert sys.dont_write_bytecode and sys.flags.isolated
     import gi
     gi.require_version('Gtk', '3.0')
+    gi.require_version('Gdk', '3.0')
     gi.require_version('Vte', '2.91')
     from gi.repository import Gio, GLib, Gtk, Vte
 

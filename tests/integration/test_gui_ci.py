@@ -4,6 +4,7 @@ import time
 from unittest.mock import patch
 import gi
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 gi.require_version("Vte", "2.91")
 from gi.repository import Gtk, Vte, Gdk, GLib
 from agybox.gui import Window, TerminalView

@@ -108,7 +108,7 @@ wait_guest
 ssh_guest 'umask 077; cat > /tmp/agy-candidate.tar.gz' < "$candidate"
 copy_fixture() {
   local name
-  for name in fedora_install_ci.py pty_driver.py fedora_gui_ci.py fedora_reboot_ci.py; do
+  for name in fedora_install_ci.py pty_driver.py fedora_gui_ci.py fedora_reboot_ci.py fedora_cold_launch_ci.py; do
     ssh_guest "cat > /tmp/$name" < "$repo/tests/integration/$name"
   done
 }

@@ -10,11 +10,13 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 
 BASE = Path("/opt/agy-box")
@@ -558,6 +560,80 @@ def runtime_test():
     return a.id, b.id, image
 
 
+def cold_desktop():
+    # Add desktop coexistence and observation tools only to the disposable
+    # guest, after the production installer has resolved its dependencies.
+    command("/usr/bin/dnf", "-y", "--setopt=install_weak_deps=False", "install",
+            "gtk4", "xdotool", "xorg-x11-server-Xvfb", "xorg-x11-xauth",
+            "dbus-daemon", "dejavu-sans-mono-fonts", timeout=600)
+    for version in ("3.0", "4.0"):
+        assert Path(f"/usr/lib64/girepository-1.0/Gdk-{version}.typelib").is_file()
+    print("Cold desktop packages:", command("/usr/bin/rpm", "-q", "gtk3", "gtk4", "vte291", "python3-gobject").stdout.strip(), flush=True)
+    assert state_data() == []
+    expected = (BASE / "active").resolve().name + ":" + Path("/proc/sys/kernel/random/boot_id").read_text().strip() + ":" + (BASE / "active" / "image.id").read_text().strip()
+
+    def ready():
+        connection = sqlite3.connect(f"file:{DATA / 'state.sqlite'}?mode=ro", uri=True, timeout=2)
+        try:
+            row = connection.execute("SELECT value FROM settings WHERE key='startup-ready'").fetchone()
+            return row is not None and row[0] == expected
+        finally:
+            connection.close()
+
+    assert not ready(), "Startup was already executed before desktop launch"
+    argv = ["/usr/sbin/runuser", "-u", OWNER, "--", "/usr/bin/xvfb-run", "-a",
+            "/usr/bin/dbus-run-session", "--", "/usr/bin/python3", "-I", "-B", "-u",
+            str(Path(__file__).with_name("fedora_cold_launch_ci.py"))]
+    # File-backed bounded diagnostic tail avoids pipe backpressure. The
+    # readiness handshake is test-only, outside the installed application.
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=output, stderr=output,
+                                   text=True, start_new_session=True)
+        try:
+            deadline = time.monotonic() + 220
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    raise AssertionError(f"Cold desktop fixture exited {process.returncode} before readiness")
+                if ready():
+                    process.stdin.write("ready\n")
+                    process.stdin.flush()
+                    process.stdin.close()
+                    break
+                time.sleep(1)
+            else:
+                raise AssertionError("No boot-bound startup readiness from cold desktop")
+            assert process.wait(timeout=60) == 0, "Cold desktop window/empty-state verification failed"
+        finally:
+            if not process.stdin.closed:
+                process.stdin.close()
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=10)
+            output.seek(0, os.SEEK_END)
+            output.seek(max(0, output.tell() - 8192))
+            print(output.read().decode("utf-8", errors="replace"), flush=True)
+    assert ready() and state_data() == [] and helper("status")["pending_operations"] == 0
+    # The application exited and released its lifetime lock before any
+    # provisioning or upgrade work begins.
+    with (BASE / "upgrade.lock").open("rb") as lock:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                assert time.monotonic() < deadline, "Cold desktop or startup helper retained lifetime lock"
+                time.sleep(1)
+    print("PASS: real desktop-entry process completed first launch on empty state with GTK3/GTK4 coinstalled", flush=True)
+
+
 def main():
     assert sys.dont_write_bytecode, "Run the Fedora fixture with python3 -B"
     assert os.geteuid() == 0 and socket.gethostname() == "agybox-fedora-ci"
@@ -590,7 +666,7 @@ def main():
     assert active() == "releases/" + initial.name.removeprefix("agy-box-")
     assert RULE.stat().st_mode & 0o777 == 0o440
     assert "docker" not in command("/usr/bin/id", "-nG", OWNER).stdout.split()
-    helper("startup")
+    cold_desktop()
     image = verify_installed_image(manifest["image"])
     print("PASS: installed exact CI-tested image with native image-store identity", flush=True)
     a, b, runtime_image = runtime_test()
